@@ -1,0 +1,643 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Python client: libraries, project setup, errors, asyncio, schemas, traps</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="01-server-and-security.html">01 Server &amp; Security</a><a href="02-core-nats.html">02 Core NATS</a><a href="03-python-client.html" aria-current="page">03 Python</a><a href="04-jetstream-concepts.html">04 JS Concepts</a><a href="05-jetstream-streams-and-publishing.html">05 Streams</a><a href="06-jetstream-consumers.html">06 Consumers</a><a href="07-jetstream-patterns.html">07 Patterns</a><a href="08-kv-objectstore-services.html">08 KV &amp; Services</a><a href="09-typescript.html">09 TypeScript</a><a href="10-testing-and-operations.html">10 Testing &amp; Ops</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="python-client-libraries-project-setup-errors-asyncio-schemas-traps">Python client: libraries, project setup, errors, asyncio, schemas, traps</h1>
+<p>Checked 2026-12-05: nats-server 2.15.3, nats-py 2.17.0, Python 3.13.18, pydantic 2.14.4. Single node: no cluster behaviour was tested. Siblings: <a href="index.html">INDEX</a>, <a href="01-server-and-security.html">server and security</a>, <a href="02-core-nats.html">core NATS</a>, <a href="04-jetstream-concepts.html">JetStream concepts</a>, <a href="05-jetstream-streams-and-publishing.html">publishing</a>, <a href="06-jetstream-consumers.html">consumers</a>, <a href="07-jetstream-patterns.html">patterns</a>, <a href="08-kv-objectstore-services.html">KV and services</a>, <a href="10-testing-and-operations.html">testing and operations</a>.</p>
+<h2 id="library-choice">Library choice</h2>
+<p><strong>Default: <code>nats-py</code> (<code>import nats</code>).</strong> MUST use it unless a row below applies.</p>
+<table>
+<thead>
+<tr>
+<th>Library</th>
+<th>Version</th>
+<th>Python</th>
+<th>Status on PyPI</th>
+<th>Pick when</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>nats-py</code></td>
+<td>2.17.0</td>
+<td>&gt;=3.7</td>
+<td>no status classifier</td>
+<td>default: core, push/pull/ordered consumers, KV, Object Store, <code>nats.micro</code></td>
+<td>traps below</td>
+</tr>
+<tr>
+<td><code>faststream[nats]</code></td>
+<td>0.7.9</td>
+<td>&gt;=3.10</td>
+<td>Production/Stable</td>
+<td>the team wants a decorator framework</td>
+<td>wraps nats-py; see FastStream rules</td>
+</tr>
+<tr>
+<td><code>nats-core</code> + <code>nats-jetstream</code> (rewrite, same repo)</td>
+<td>0.3.0 / 0.3.0</td>
+<td>&gt;=3.13 / &gt;=3.11</td>
+<td>Beta</td>
+<td>experiments only</td>
+<td>different API; unit bug below; smoke-tested only</td>
+</tr>
+<tr>
+<td>orbit.py: <code>nats-extra</code>, <code>nats-jetstream-extra</code>, <code>nats-counters</code></td>
+<td>0.1.0</td>
+<td>&gt;=3.13</td>
+<td>Alpha</td>
+<td>you need their helpers and already run the rewrite</td>
+<td>built on the rewrite, not nats-py; API behaviour unverified</td>
+</tr>
+</tbody>
+</table>
+<h3 id="faststream-rules-079">FastStream rules (0.7.9)</h3>
+<ul>
+<li>MUST set <code>ack_policy</code> on every JetStream subscriber. The default <code>REJECT_ON_ERROR</code> calls <code>term()</code>: one transient exception discards the message.</li>
+<li><code>NACK_ON_ERROR</code> sends a plain <code>nak()</code>: immediate redelivery, so set <code>max_deliver</code>.</li>
+<li>MUST pin <code>nats-py==2.16.0</code> with it. With 2.17.0 a pull subscriber stopped consuming after a server restart (5/5 runs; 2.16.0 recovered 5/5). FastStream's range (<code>&gt;=2.14.0,&lt;=3.0.0</code>) otherwise selects 2.17.0. Trade-off: 2.16.0 lacks 2.17.0's TLS-enforcement fixes and priority groups.</li>
+</ul>
+<h3 id="rewrite-nats-core--nats-jetstream-030-if-you-must">Rewrite (nats-core / nats-jetstream 0.3.0), if you must</h3>
+<ul>
+<li><code>from nats.client import connect</code>; <code>from nats.jetstream import new</code>; <code>js = new(nc)</code>; <code>ConsumerConfig</code> is in <code>nats.jetstream.consumer</code>. One server URL only.</li>
+<li>Durations are <code>timedelta</code> (int <code>ack_wait</code> raises <code>AttributeError</code>) <strong>except <code>backoff</code>, sent as raw nanoseconds</strong>: <code>[1, 5]</code> caused 10 deliveries in about 1 s. Pass <code>[1_000_000_000, 5_000_000_000]</code>.</li>
+<li>Empty <code>fetch()</code> returns an empty batch; empty <code>next()</code> raises builtin <code>TimeoutError</code>.</li>
+<li><code>nats-extra</code> 0.1.0 needs <code>nats-core&lt;0.3</code>: installing it with the other orbit packages downgrades <code>nats-core</code>.</li>
+</ul>
+<h2 id="versions-and-project-layout">Versions and project layout</h2>
+<figure class="code"><figcaption>TOML</figcaption><pre class="hl"><code><span class="k">[project]</span>
+<span class="n">requires-python</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"&gt;=3.11"</span><span class="w">   </span><span class="c1"># tested on 3.13 only: deploy 3.13</span>
+<span class="n">dependencies</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"nats-py[nkeys]==2.17.0"</span><span class="p">,</span><span class="w"> </span><span class="s2">"pydantic==2.14.4"</span><span class="p">]</span><span class="w">  </span><span class="c1"># add the aiohttp extra for WebSocket</span>
+<span class="k">[dependency-groups]</span>
+<span class="n">dev</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"pytest==9.2.0"</span><span class="p">,</span><span class="w"> </span><span class="s2">"pytest-asyncio==1.5.0"</span><span class="p">]</span></code></pre></figure>
+<ul>
+<li>Server 2.15.3. Python 3.11 is the floor for this code (<code>Task.cancelling()</code>, <code>TaskGroup</code>, <code>asyncio.timeout</code>).</li>
+<li>MUST keep the #1113 guard (in <code>next_batch</code> below) on 2.17.0; the fix (PR 1116) was unmerged when checked. <code>FetchDisconnectedError</code> does not exist in 2.16.0.</li>
+</ul>
+<figure class="code"><figcaption>Text</figcaption><pre class="diagram"><code>orders-service/
+  pyproject.toml
+  src/orders/
+    __main__.py     # wiring only: settings -&gt; connect -&gt; TaskGroup -&gt; drain
+    settings.py     # environment -&gt; connect options
+    schemas.py      # wire models; no nats import
+    handlers.py     # business logic on models; no nats import
+    consumers.py    # fetch loops, ack decisions
+    publishers.py   # the only place for subjects, headers, Nats-Msg-Id
+  deploy/provision.py   # streams, consumers, buckets; admin credentials
+  tests/                # real nats-server, see 10</code></pre></figure>
+<ul>
+<li>MUST keep NATS types out of business logic, so it is testable without a server and handlers cannot forget an ack.</li>
+<li>MUST NOT create or update streams or consumers from the service: <code>add_consumer</code> silently applies changes and service users should lack the permission. Bind with <code>pull_subscribe_bind</code>.</li>
+</ul>
+<h2 id="configuration-and-connection-factory">Configuration and connection factory</h2>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>NATS_URL</code></td>
+<td>seed URLs, comma-separated; default <code>nats://localhost:4222</code></td>
+</tr>
+<tr>
+<td><code>NATS_NAME</code></td>
+<td>connection name shown in monitoring</td>
+</tr>
+<tr>
+<td><code>NATS_USER</code>, <code>NATS_PASSWORD</code> / <code>NATS_NKEY_SEED_FILE</code> / <code>NATS_CREDS</code></td>
+<td>one auth method</td>
+</tr>
+<tr>
+<td><code>NATS_CA</code>, <code>NATS_CERT</code>, <code>NATS_KEY</code></td>
+<td>TLS CA; client pair for mTLS</td>
+</tr>
+<tr>
+<td><code>NATS_INBOX_PREFIX</code></td>
+<td>MUST match the user's <code>_INBOX_...</code> subscribe permission</td>
+</tr>
+</tbody>
+</table>
+<p>The factory is deliberately thin. For the full callback set, request-serving concurrency and ordered shutdown use <code>Runtime</code> in <a href="02-core-nats.html#production-connection-and-shutdown">02 <code>nats_service.py</code></a>: pass its <code>connect()</code> the <code>settings.options</code> entries other than <code>servers</code> and <code>name</code> (it reads the comma-separated <code>NATS_URL</code> itself).</p>
+<figure class="code long"><figcaption>Python</figcaption><pre class="hl"><code><span class="c1"># file: settings.py</span>
+<span class="sd">"""NATS settings from the environment (fail fast) and the connection factory."""</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">ssl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Mapping</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">nats</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.aio.client</span><span class="w"> </span><span class="kn">import</span> <span class="n">Client</span>
+
+
+<span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">NatsSettings</span><span class="p">:</span>
+    <span class="n">options</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span>  <span class="c1"># keyword arguments for nats.connect()</span>
+
+    <span class="nd">@classmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">from_env</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">env</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"NatsSettings"</span><span class="p">:</span>
+        <span class="n">urls</span> <span class="o">=</span> <span class="n">env</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"NATS_URL"</span><span class="p">,</span> <span class="s2">"nats://localhost:4222"</span><span class="p">)</span>  <span class="c1"># comma-separated seeds</span>
+        <span class="n">opts</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span>
+            <span class="s2">"servers"</span><span class="p">:</span> <span class="p">[</span><span class="n">u</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span> <span class="k">for</span> <span class="n">u</span> <span class="ow">in</span> <span class="n">urls</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">","</span><span class="p">)</span> <span class="k">if</span> <span class="n">u</span><span class="o">.</span><span class="n">strip</span><span class="p">()],</span>
+            <span class="s2">"name"</span><span class="p">:</span> <span class="n">env</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"NATS_NAME"</span><span class="p">,</span> <span class="s2">"orders-service"</span><span class="p">),</span>
+            <span class="s2">"inbox_prefix"</span><span class="p">:</span> <span class="n">env</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"NATS_INBOX_PREFIX"</span><span class="p">,</span> <span class="s2">"_INBOX"</span><span class="p">),</span>
+        <span class="p">}</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">opts</span><span class="p">[</span><span class="s2">"servers"</span><span class="p">]:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"NATS_URL is empty"</span><span class="p">)</span>
+        <span class="n">user</span><span class="p">,</span> <span class="n">password</span> <span class="o">=</span> <span class="n">env</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"NATS_USER"</span><span class="p">),</span> <span class="n">env</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"NATS_PASSWORD"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">user</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">password</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"set both NATS_USER and NATS_PASSWORD, or neither"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">user</span><span class="p">:</span>
+            <span class="n">opts</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">user</span><span class="o">=</span><span class="n">user</span><span class="p">,</span> <span class="n">password</span><span class="o">=</span><span class="n">password</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">seed</span> <span class="o">:=</span> <span class="n">env</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"NATS_NKEY_SEED_FILE"</span><span class="p">):</span>
+            <span class="n">opts</span><span class="p">[</span><span class="s2">"nkeys_seed"</span><span class="p">]</span> <span class="o">=</span> <span class="n">seed</span>  <span class="c1"># needs nats-py[nkeys]</span>
+        <span class="k">if</span> <span class="n">creds</span> <span class="o">:=</span> <span class="n">env</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"NATS_CREDS"</span><span class="p">):</span>
+            <span class="n">opts</span><span class="p">[</span><span class="s2">"user_credentials"</span><span class="p">]</span> <span class="o">=</span> <span class="n">creds</span>  <span class="c1"># JWT mode: untested</span>
+        <span class="n">ca</span><span class="p">,</span> <span class="n">cert</span><span class="p">,</span> <span class="n">key</span> <span class="o">=</span> <span class="p">(</span><span class="n">env</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">n</span><span class="p">)</span> <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"NATS_CA"</span><span class="p">,</span> <span class="s2">"NATS_CERT"</span><span class="p">,</span> <span class="s2">"NATS_KEY"</span><span class="p">))</span>
+        <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">cert</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">key</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"set both NATS_CERT and NATS_KEY, or neither"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">ca</span> <span class="ow">or</span> <span class="n">cert</span><span class="p">:</span>
+            <span class="n">context</span> <span class="o">=</span> <span class="n">ssl</span><span class="o">.</span><span class="n">create_default_context</span><span class="p">(</span><span class="n">cafile</span><span class="o">=</span><span class="n">ca</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">cert</span><span class="p">:</span>
+                <span class="n">context</span><span class="o">.</span><span class="n">load_cert_chain</span><span class="p">(</span><span class="n">cert</span><span class="p">,</span> <span class="n">key</span><span class="p">)</span>
+            <span class="n">opts</span><span class="p">[</span><span class="s2">"tls"</span><span class="p">]</span> <span class="o">=</span> <span class="n">context</span>
+        <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span><span class="n">opts</span><span class="p">)</span>  <span class="c1"># never log this object: it holds the password</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">connect</span><span class="p">(</span><span class="n">settings</span><span class="p">:</span> <span class="n">NatsSettings</span><span class="p">,</span> <span class="o">**</span><span class="n">callbacks</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Client</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""The only place that calls nats.connect()."""</span>
+    <span class="n">attempt</span> <span class="o">=</span> <span class="n">nats</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="o">**</span><span class="n">settings</span><span class="o">.</span><span class="n">options</span><span class="p">,</span> <span class="o">**</span><span class="n">callbacks</span><span class="p">,</span> <span class="n">connect_timeout</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+                           <span class="n">max_reconnect_attempts</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>  <span class="c1"># default 60, then closed for good</span>
+    <span class="k">return</span> <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">wait_for</span><span class="p">(</span><span class="n">attempt</span><span class="p">,</span> <span class="mi">15</span><span class="p">)</span>  <span class="c1"># connect() alone can block forever</span></code></pre></figure>
+<h2 id="serialization-and-schemas">Serialization and schemas</h2>
+<ul>
+<li>MUST validate every inbound message with a model before business logic. NATS carries bytes; nothing else checks them.</li>
+<li>MUST send JSON from <code>model_dump_json()</code> and parse with <code>model_validate_json()</code>. MUST NOT use <code>pickle</code> (executes code from whoever can publish).</li>
+<li>MUST carry the schema version in a header (as here) or a subject token (<code>orders.v2.created</code>, when consumers must filter by version). One scheme per project.</li>
+<li>Same version: only add optional fields with defaults. Rename, removal, type or meaning change: new version.</li>
+<li>MUST deploy consumers before producers. Keep old decoders while old messages can still be delivered or replayed (stream retention).</li>
+<li>Invalid or unknown version is permanent: dead-letter then <code>term()</code>, never <code>nak</code>. MUST NOT log raw payloads.</li>
+</ul>
+<figure class="code long"><figcaption>Python</figcaption><pre class="hl"><code><span class="c1"># file: schemas.py</span>
+<span class="sd">"""Wire contracts for order events. No NATS imports: unit-testable on its own."""</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">decimal</span><span class="w"> </span><span class="kn">import</span> <span class="n">Decimal</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseModel</span><span class="p">,</span> <span class="n">ConfigDict</span><span class="p">,</span> <span class="n">Field</span><span class="p">,</span> <span class="n">ValidationError</span>
+
+<span class="n">VERSION_HEADER</span> <span class="o">=</span> <span class="s2">"Schema-Version"</span>  <span class="c1"># never invent headers starting with "Nats-"</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">InvalidMessage</span><span class="p">(</span><span class="ne">Exception</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Permanent: redelivery cannot fix it."""</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">_Wire</span><span class="p">(</span><span class="n">BaseModel</span><span class="p">):</span>
+    <span class="c1"># ignore unknown fields so that producers may add optional ones</span>
+    <span class="n">model_config</span> <span class="o">=</span> <span class="n">ConfigDict</span><span class="p">(</span><span class="n">extra</span><span class="o">=</span><span class="s2">"ignore"</span><span class="p">,</span> <span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">order_id</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">pattern</span><span class="o">=</span><span class="sa">r</span><span class="s2">"^[A-Za-z0-9_-]{1,64}$"</span><span class="p">)</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">OrderCreatedV1</span><span class="p">(</span><span class="n">_Wire</span><span class="p">):</span>
+    <span class="n">amount</span><span class="p">:</span> <span class="n">Decimal</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">gt</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">decimal_places</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>  <span class="c1"># EUR implied</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">OrderCreated</span><span class="p">(</span><span class="n">_Wire</span><span class="p">):</span>  <span class="c1"># version 2 (current): money fields changed</span>
+    <span class="n">amount_minor</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">gt</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">currency</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">pattern</span><span class="o">=</span><span class="sa">r</span><span class="s2">"^[A-Z]</span><span class="si">{3}</span><span class="s2">$"</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">encode</span><span class="p">(</span><span class="n">order</span><span class="p">:</span> <span class="n">OrderCreated</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">bytes</span><span class="p">,</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]]:</span>
+    <span class="c1"># a new headers dict on every call: publish() may mutate it</span>
+    <span class="k">return</span> <span class="n">order</span><span class="o">.</span><span class="n">model_dump_json</span><span class="p">()</span><span class="o">.</span><span class="n">encode</span><span class="p">(),</span> <span class="p">{</span><span class="n">VERSION_HEADER</span><span class="p">:</span> <span class="s2">"2"</span><span class="p">}</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">decode</span><span class="p">(</span><span class="n">data</span><span class="p">:</span> <span class="nb">bytes</span><span class="p">,</span> <span class="n">headers</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">OrderCreated</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Return the current model whatever supported version arrived."""</span>
+    <span class="n">version</span> <span class="o">=</span> <span class="p">(</span><span class="n">headers</span> <span class="ow">or</span> <span class="p">{})</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">VERSION_HEADER</span><span class="p">)</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">version</span> <span class="o">==</span> <span class="s2">"2"</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">OrderCreated</span><span class="o">.</span><span class="n">model_validate_json</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">version</span> <span class="o">==</span> <span class="s2">"1"</span><span class="p">:</span>
+            <span class="n">old</span> <span class="o">=</span> <span class="n">OrderCreatedV1</span><span class="o">.</span><span class="n">model_validate_json</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">OrderCreated</span><span class="p">(</span><span class="n">order_id</span><span class="o">=</span><span class="n">old</span><span class="o">.</span><span class="n">order_id</span><span class="p">,</span> <span class="n">currency</span><span class="o">=</span><span class="s2">"EUR"</span><span class="p">,</span>
+                                <span class="n">amount_minor</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="n">old</span><span class="o">.</span><span class="n">amount</span> <span class="o">*</span> <span class="mi">100</span><span class="p">))</span>
+    <span class="k">except</span> <span class="n">ValidationError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+        <span class="n">errors</span> <span class="o">=</span> <span class="n">e</span><span class="o">.</span><span class="n">errors</span><span class="p">(</span><span class="n">include_url</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">include_input</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>  <span class="c1"># no payload in logs</span>
+        <span class="k">raise</span> <span class="n">InvalidMessage</span><span class="p">(</span><span class="sa">f</span><span class="s2">"schema v</span><span class="si">{</span><span class="n">version</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">errors</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">e</span>
+    <span class="k">raise</span> <span class="n">InvalidMessage</span><span class="p">(</span><span class="sa">f</span><span class="s2">"unsupported schema version </span><span class="si">{</span><span class="n">version</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span></code></pre></figure>
+<h2 id="exceptions-nats-py-2170">Exceptions (nats-py 2.17.0)</h2>
+<figure class="code"><figcaption>Text</figcaption><pre class="diagram"><code>nats.errors.Error
+  TimeoutError (also builtin TimeoutError/OSError on 3.11+): FlushTimeoutError, DrainTimeoutError,
+      js FetchTimeoutError, js FetchDisconnectedError
+  NoRespondersError, ConnectionClosedError, NoServersError, MaxPayloadError, SlowConsumerError, ...
+  nats.js.errors.Error: NoStreamResponseError (not an APIError, not a timeout), ...
+    APIError(code, err_code): ServiceUnavailableError 503, ServerError 500, NotFoundError 404,
+        BadRequestError 400; KeyNotFoundError (a NotFoundError), KeyWrongLastSequenceError
+        (a BadRequestError), NoKeysError</code></pre></figure>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Catch</th>
+<th>Do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>connect</code> via factory</td>
+<td>builtin <code>TimeoutError</code>; <code>NoServersError</code> (finite attempts)</td>
+<td>exit non-zero. Bad credentials look the same: the reason is only in <code>error_cb</code></td>
+</tr>
+<tr>
+<td><code>nc.publish</code></td>
+<td><code>MaxPayloadError</code>, <code>BadSubjectError</code>, <code>BadHeaderError</code></td>
+<td>bug or bad input: do not retry</td>
+</tr>
+<tr>
+<td></td>
+<td><code>OutboundBufferLimitError</code> / <code>ConnectionClosedError</code></td>
+<td>back off / fatal</td>
+</tr>
+<tr>
+<td><code>nc.request</code></td>
+<td><code>NoRespondersError</code>, <code>nats.errors.TimeoutError</code></td>
+<td>retry only if idempotent; also check service error headers</td>
+</tr>
+<tr>
+<td><code>js.publish</code></td>
+<td><code>nats.errors.TimeoutError</code></td>
+<td><strong>outcome unknown</strong>: retry with the same <code>Nats-Msg-Id</code></td>
+</tr>
+<tr>
+<td></td>
+<td><code>NoStreamResponseError</code>, <code>ServiceUnavailableError</code></td>
+<td>bounded retry; then no stream, no quorum, or full (10077)</td>
+</tr>
+<tr>
+<td></td>
+<td><code>BadRequestError</code></td>
+<td>no blind retry: 10071 conflict (re-read), 10054 too big</td>
+</tr>
+<tr>
+<td><code>js.publish_async</code></td>
+<td>wait with a timeout, never bare <code>publish_async_completed()</code></td>
+<td>an unresolved future is a failure: <code>cancel()</code> it, resend with the same id (<a href="05-jetstream-streams-and-publishing.html#8-concurrent-publishing">05</a>)</td>
+</tr>
+<tr>
+<td><code>fetch</code></td>
+<td>order as in <code>next_batch</code> below</td>
+<td><code>ServiceUnavailableError</code> is immediate when the consumer is gone: sleep</td>
+</tr>
+<tr>
+<td>ack, nak, term</td>
+<td><code>nats.errors.Error</code></td>
+<td>log; redelivery follows. <code>MsgAlreadyAckdError</code> is a bug</td>
+</tr>
+<tr>
+<td>stream/consumer admin</td>
+<td><code>NotFoundError</code>, <code>BadRequestError</code>, <code>ServerError</code></td>
+<td>10058: stream exists with a different config; <code>ServerError</code> 10052 / 10012: setting cannot be changed</td>
+</tr>
+<tr>
+<td>KV</td>
+<td><code>KeyNotFoundError</code>, <code>KeyWrongLastSequenceError</code>, <code>NoKeysError</code></td>
+<td>see <a href="08-kv-objectstore-services.html">08</a></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>MUST catch subclasses first (<code>FetchDisconnectedError</code> before <code>TimeoutError</code>, KV errors before <code>NotFoundError</code>/<code>BadRequestError</code>).</li>
+<li>MUST catch <code>nats.errors.TimeoutError</code>, not bare <code>TimeoutError</code> or <code>OSError</code>, when <code>asyncio.timeout</code> is also in play: the broad forms swallow your own deadline.</li>
+<li>MUST branch on class or <code>err_code</code>, never on message text.</li>
+<li>MUST NOT write <code>except Exception: pass</code> around NATS calls. Permission violations never raise from <code>publish</code>/<code>subscribe</code>: log in <code>error_cb</code>.</li>
+</ul>
+<h2 id="asyncio-rules">asyncio rules</h2>
+<ul>
+<li>MUST NOT block the loop (<code>time.sleep</code>, <code>requests</code>, sync DB drivers or boto3, heavy CPU). It stalls every subscription, pings and <code>in_progress()</code> heartbeats. Use <code>await asyncio.to_thread(...)</code>; use a process pool for CPU work.</li>
+<li>Cancelling or timing out <code>to_thread</code> does not stop the thread: give blocking clients their own timeouts.</li>
+<li>MUST keep a reference to every task; the loop holds only weak ones. Use <code>tasks.add(t); t.add_done_callback(tasks.discard)</code>, and log exceptions inside the task (<code>error_cb</code> does not see them).</li>
+<li>MUST NOT swallow <code>CancelledError</code>. Re-raise after cleanup. The one exception is the #1113 guard, which re-raises when <code>cancelling()</code> is non-zero.</li>
+<li>MUST run long-lived loops under a <code>TaskGroup</code> (or watch them), so a dead consumer takes the process down instead of leaving it idle.</li>
+<li>MUST bound concurrency (semaphore) and every handler (<code>asyncio.timeout</code>). Jobs near <code>ack_wait</code> need an <code>in_progress()</code> heartbeat (<a href="06-jetstream-consumers.html">06</a>).</li>
+<li>One callback runs at a time per subscription. Concurrency means spawning tasks, and <code>nc.drain()</code> does not wait for them.</li>
+<li>MUST run one <code>asyncio.run()</code> per process lifetime. A connection cannot be reused across loops (Lambda: <a href="10-testing-and-operations.html#lambda">10</a>).</li>
+</ul>
+<h2 id="consume-example">Consume example</h2>
+<p>Needs the two files above. It shows the fetch exception order, the #1113 guard and the ack decision. Heartbeats, final-delivery dead-lettering and signal handling are in <a href="07-jetstream-patterns.html">07</a> and <a href="10-testing-and-operations.html#graceful-shutdown-python">10</a>.</p>
+<figure class="code long"><figcaption>Python</figcaption><pre class="hl"><code><span class="c1"># file: orders_app.py</span>
+<span class="sd">"""Fetch, validate, settle. Demo: creates a stream, consumes 3 messages, exits 0."""</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">nats</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js</span><span class="w"> </span><span class="kn">import</span> <span class="n">api</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js.errors</span><span class="w"> </span><span class="kn">import</span> <span class="n">FetchDisconnectedError</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">schemas</span><span class="w"> </span><span class="kn">import</span> <span class="n">VERSION_HEADER</span><span class="p">,</span> <span class="n">InvalidMessage</span><span class="p">,</span> <span class="n">OrderCreated</span><span class="p">,</span> <span class="n">decode</span><span class="p">,</span> <span class="n">encode</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">settings</span><span class="w"> </span><span class="kn">import</span> <span class="n">NatsSettings</span><span class="p">,</span> <span class="n">connect</span>
+
+<span class="n">log</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"orders"</span><span class="p">)</span>
+<span class="n">saved</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">OrderCreated</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">save</span><span class="p">(</span><span class="n">order</span><span class="p">:</span> <span class="n">OrderCreated</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>  <span class="c1"># blocking I/O stand-in; MUST be idempotent</span>
+    <span class="n">saved</span><span class="p">[</span><span class="n">order</span><span class="o">.</span><span class="n">order_id</span><span class="p">]</span> <span class="o">=</span> <span class="n">order</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">next_batch</span><span class="p">(</span><span class="n">sub</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""One fetch, with the exception order that matters. [] means: loop again."""</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">return</span> <span class="k">await</span> <span class="n">sub</span><span class="o">.</span><span class="n">fetch</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+    <span class="k">except</span> <span class="n">FetchDisconnectedError</span><span class="p">:</span>  <span class="c1"># subclass of TimeoutError: catch first</span>
+        <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.5</span><span class="p">)</span>
+    <span class="k">except</span> <span class="n">nats</span><span class="o">.</span><span class="n">errors</span><span class="o">.</span><span class="n">TimeoutError</span><span class="p">:</span>  <span class="c1"># idle</span>
+        <span class="k">pass</span>
+    <span class="k">except</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">CancelledError</span><span class="p">:</span>  <span class="c1"># nats.py bug #1113 in 2.17.0</span>
+        <span class="k">if</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">current_task</span><span class="p">()</span><span class="o">.</span><span class="n">cancelling</span><span class="p">():</span>
+            <span class="k">raise</span>  <span class="c1"># a real cancellation</span>
+        <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.5</span><span class="p">)</span>
+    <span class="k">except</span> <span class="n">nats</span><span class="o">.</span><span class="n">errors</span><span class="o">.</span><span class="n">Error</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>  <span class="c1"># e.g. consumer deleted</span>
+        <span class="n">log</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"fetch failed: </span><span class="si">%r</span><span class="s2">"</span><span class="p">,</span> <span class="n">e</span><span class="p">)</span>
+        <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+    <span class="k">return</span> <span class="p">[]</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">process</span><span class="p">(</span><span class="n">msg</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">order</span> <span class="o">=</span> <span class="n">decode</span><span class="p">(</span><span class="n">msg</span><span class="o">.</span><span class="n">data</span><span class="p">,</span> <span class="n">msg</span><span class="o">.</span><span class="n">headers</span><span class="p">)</span>
+    <span class="k">except</span> <span class="n">InvalidMessage</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+        <span class="n">log</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span><span class="s2">"rejected: </span><span class="si">%s</span><span class="s2">"</span><span class="p">,</span> <span class="n">e</span><span class="p">)</span>
+        <span class="k">await</span> <span class="n">msg</span><span class="o">.</span><span class="n">term</span><span class="p">()</span>  <span class="c1"># in production publish to a dead-letter subject first (07)</span>
+        <span class="k">return</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">to_thread</span><span class="p">(</span><span class="n">save</span><span class="p">,</span> <span class="n">order</span><span class="p">)</span>  <span class="c1"># never block the event loop</span>
+    <span class="k">except</span> <span class="ne">Exception</span><span class="p">:</span>
+        <span class="n">log</span><span class="o">.</span><span class="n">exception</span><span class="p">(</span><span class="s2">"save failed"</span><span class="p">)</span>
+        <span class="k">await</span> <span class="n">msg</span><span class="o">.</span><span class="n">nak</span><span class="p">(</span><span class="n">delay</span><span class="o">=</span><span class="nb">min</span><span class="p">(</span><span class="mi">2</span><span class="o">**</span><span class="n">msg</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">num_delivered</span><span class="p">,</span> <span class="mi">60</span><span class="p">))</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">msg</span><span class="o">.</span><span class="n">ack_sync</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">on_error</span><span class="p">(</span><span class="n">e</span><span class="p">:</span> <span class="ne">Exception</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">log</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"nats error: </span><span class="si">%r</span><span class="s2">"</span><span class="p">,</span> <span class="n">e</span><span class="p">)</span>
+
+    <span class="n">nc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">connect</span><span class="p">(</span><span class="n">NatsSettings</span><span class="o">.</span><span class="n">from_env</span><span class="p">(),</span> <span class="n">error_cb</span><span class="o">=</span><span class="n">on_error</span><span class="p">)</span>
+    <span class="n">js</span> <span class="o">=</span> <span class="n">nc</span><span class="o">.</span><span class="n">jetstream</span><span class="p">()</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="c1"># demo only: in production a provisioning job owns streams and consumers</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_stream</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"PYDEMO"</span><span class="p">,</span> <span class="n">subjects</span><span class="o">=</span><span class="p">[</span><span class="s2">"pydemo.orders"</span><span class="p">])</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_consumer</span><span class="p">(</span><span class="s2">"PYDEMO"</span><span class="p">,</span> <span class="n">api</span><span class="o">.</span><span class="n">ConsumerConfig</span><span class="p">(</span>
+            <span class="n">durable_name</span><span class="o">=</span><span class="s2">"workers"</span><span class="p">,</span> <span class="n">ack_wait</span><span class="o">=</span><span class="mi">30</span><span class="p">,</span> <span class="n">max_deliver</span><span class="o">=</span><span class="mi">5</span><span class="p">))</span>  <span class="c1"># seconds</span>
+        <span class="n">data</span><span class="p">,</span> <span class="n">headers</span> <span class="o">=</span> <span class="n">encode</span><span class="p">(</span><span class="n">OrderCreated</span><span class="p">(</span><span class="n">order_id</span><span class="o">=</span><span class="s2">"o-2"</span><span class="p">,</span> <span class="n">amount_minor</span><span class="o">=</span><span class="mi">500</span><span class="p">,</span> <span class="n">currency</span><span class="o">=</span><span class="s2">"USD"</span><span class="p">))</span>
+        <span class="n">headers</span><span class="p">[</span><span class="s2">"Nats-Msg-Id"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"order-created-o-2"</span>  <span class="c1"># from the business event</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">publish</span><span class="p">(</span><span class="s2">"pydemo.orders"</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="n">headers</span><span class="o">=</span><span class="n">headers</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">body</span><span class="p">,</span> <span class="n">version</span> <span class="ow">in</span> <span class="p">((</span><span class="sa">b</span><span class="s1">'{"order_id":"o-1","amount":"9.99"}'</span><span class="p">,</span> <span class="s2">"1"</span><span class="p">),</span> <span class="p">(</span><span class="sa">b</span><span class="s2">"junk"</span><span class="p">,</span> <span class="s2">"2"</span><span class="p">)):</span>
+            <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">publish</span><span class="p">(</span><span class="s2">"pydemo.orders"</span><span class="p">,</span> <span class="n">body</span><span class="p">,</span> <span class="n">headers</span><span class="o">=</span><span class="p">{</span><span class="n">VERSION_HEADER</span><span class="p">:</span> <span class="n">version</span><span class="p">})</span>
+
+        <span class="n">sub</span> <span class="o">=</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">pull_subscribe_bind</span><span class="p">(</span><span class="n">consumer</span><span class="o">=</span><span class="s2">"workers"</span><span class="p">,</span> <span class="n">stream</span><span class="o">=</span><span class="s2">"PYDEMO"</span><span class="p">)</span>
+        <span class="n">handled</span> <span class="o">=</span> <span class="mi">0</span>
+        <span class="k">async</span> <span class="k">with</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">timeout</span><span class="p">(</span><span class="mi">15</span><span class="p">):</span>
+            <span class="k">while</span> <span class="n">handled</span> <span class="o">&lt;</span> <span class="mi">3</span><span class="p">:</span>  <span class="c1"># a service loops until its stop event (see 02, 10)</span>
+                <span class="k">for</span> <span class="n">msg</span> <span class="ow">in</span> <span class="k">await</span> <span class="n">next_batch</span><span class="p">(</span><span class="n">sub</span><span class="p">):</span>
+                    <span class="k">try</span><span class="p">:</span>
+                        <span class="k">await</span> <span class="n">process</span><span class="p">(</span><span class="n">msg</span><span class="p">)</span>
+                    <span class="k">except</span> <span class="n">nats</span><span class="o">.</span><span class="n">errors</span><span class="o">.</span><span class="n">Error</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>  <span class="c1"># not settled: it will be redelivered</span>
+                        <span class="n">log</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"could not settle: </span><span class="si">%r</span><span class="s2">"</span><span class="p">,</span> <span class="n">e</span><span class="p">)</span>
+                    <span class="n">handled</span> <span class="o">+=</span> <span class="mi">1</span>
+        <span class="k">await</span> <span class="n">sub</span><span class="o">.</span><span class="n">unsubscribe</span><span class="p">()</span>  <span class="c1"># otherwise nc.drain() blocks for drain_timeout</span>
+        <span class="k">assert</span> <span class="n">saved</span><span class="p">[</span><span class="s2">"o-1"</span><span class="p">]</span><span class="o">.</span><span class="n">amount_minor</span> <span class="o">==</span> <span class="mi">999</span> <span class="ow">and</span> <span class="n">saved</span><span class="p">[</span><span class="s2">"o-2"</span><span class="p">]</span><span class="o">.</span><span class="n">currency</span> <span class="o">==</span> <span class="s2">"USD"</span>
+        <span class="k">async</span> <span class="k">with</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">timeout</span><span class="p">(</span><span class="mi">5</span><span class="p">):</span>  <span class="c1"># term() returns before the server has applied it</span>
+            <span class="k">while</span> <span class="p">(</span><span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">consumer_info</span><span class="p">(</span><span class="s2">"PYDEMO"</span><span class="p">,</span> <span class="s2">"workers"</span><span class="p">))</span><span class="o">.</span><span class="n">num_ack_pending</span><span class="p">:</span>
+                <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.05</span><span class="p">)</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">delete_stream</span><span class="p">(</span><span class="s2">"PYDEMO"</span><span class="p">)</span>
+        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"saved=</span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">saved</span><span class="p">)</span><span class="si">}</span><span class="s2"> rejected=1"</span><span class="p">)</span>
+    <span class="k">finally</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">nc</span><span class="o">.</span><span class="n">drain</span><span class="p">()</span>
+
+
+<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">"__main__"</span><span class="p">:</span>
+    <span class="n">logging</span><span class="o">.</span><span class="n">basicConfig</span><span class="p">(</span><span class="n">level</span><span class="o">=</span><span class="n">logging</span><span class="o">.</span><span class="n">INFO</span><span class="p">)</span>
+    <span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span></code></pre></figure>
+<h2 id="traps-reproduced-against-a-real-server-unless-marked-source">Traps reproduced against a real server (unless marked &quot;source&quot;)</h2>
+<p>Connection and core:</p>
+<table>
+<thead>
+<tr>
+<th>Trap</th>
+<th>Rule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Headers push a message over <code>max_payload</code>: client checks only the payload, server drops the socket, client ends CLOSED, no reconnect</td>
+<td>check headers plus body (<a href="02-core-nats.html#headers-and-payload-limits">02</a>)</td>
+</tr>
+<tr>
+<td><code>connect()</code> never returns with the server down and unlimited attempts (also with bad credentials)</td>
+<td><code>asyncio.wait_for</code></td>
+</tr>
+<tr>
+<td>Default 60 reconnect attempts, then closed for good</td>
+<td><code>max_reconnect_attempts=-1</code>, handle <code>closed_cb</code></td>
+</tr>
+<tr>
+<td>Other server <code>-ERR</code>s also close permanently (source)</td>
+<td>closed unexpectedly: exit</td>
+</tr>
+<tr>
+<td>Publishes while disconnected are buffered (2 MB) and sent later</td>
+<td>not proof of delivery or of failure</td>
+</tr>
+<tr>
+<td>Denied publish/subscribe does not raise; a denied request is a plain timeout</td>
+<td><code>error_cb</code>; test permissions</td>
+</tr>
+<tr>
+<td><code>request()</code> default timeout is 0.5 s</td>
+<td>pass <code>timeout=</code></td>
+</tr>
+<tr>
+<td><code>publish</code> accepts <code>a..b</code>; only <code>subscribe</code> rejects empty tokens</td>
+<td>validate built subjects</td>
+</tr>
+<tr>
+<td>Slow subscriber: client drops messages, reports <code>SlowConsumerError</code></td>
+<td><code>error_cb</code>, queue groups</td>
+</tr>
+<tr>
+<td><code>closed_cb</code>/<code>disconnected_cb</code> fire on a normal drain</td>
+<td>flag intentional shutdown</td>
+</tr>
+<tr>
+<td><code>drain()</code> raises <code>ConnectionReconnectingError</code> while reconnecting</td>
+<td>fall back to <code>close()</code></td>
+</tr>
+<tr>
+<td>During <code>nc.drain()</code>, <code>publish</code>, <code>respond</code> and <code>msg.ack()</code> work, but calls that wait for a reply (<code>nc.request</code>, <code>js.publish</code>, <code>ack_sync</code>, KV, Object Store) time out, even if the server acted</td>
+<td>drain subscriptions, finish handlers, then connection (<a href="02-core-nats.html#production-connection-and-shutdown">02</a>)</td>
+</tr>
+<tr>
+<td>Pull subscription still subscribed after an empty fetch: <code>nc.drain()</code> blocks for <code>drain_timeout</code>, reports <code>DrainTimeoutError</code> to <code>error_cb</code>, returns normally</td>
+<td><code>unsubscribe()</code> first</td>
+</tr>
+<tr>
+<td>WebSocket without the <code>aiohttp</code> extra: error only in <code>error_cb</code>, keeps retrying</td>
+<td>install the extra</td>
+</tr>
+<tr>
+<td>Python 3.13 rejects a CA without <code>keyUsage</code></td>
+<td>issue CAs with it (<a href="01-server-and-security.html">01</a>)</td>
+</tr>
+</tbody>
+</table>
+<p>JetStream:</p>
+<table>
+<thead>
+<tr>
+<th>Trap</th>
+<th>Rule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>fetch(1)</code> raised <code>CancelledError</code> on graceful server shutdown (5/5; nats.py #1113)</td>
+<td>keep the guard</td>
+</tr>
+<tr>
+<td>A publish that timed out during an outage was still stored after reconnect</td>
+<td>stable <code>Nats-Msg-Id</code></td>
+</tr>
+<tr>
+<td>A duplicate is a success with <code>duplicate=True</code>, not an error</td>
+<td>do not treat as failure</td>
+</tr>
+<tr>
+<td><code>publish</code> adds to your <code>headers</code> dict with <code>stream=</code>/<code>msg_ttl=</code></td>
+<td>new dict per call</td>
+</tr>
+<tr>
+<td>Durations are <strong>seconds</strong>; nanoseconds give <code>BadRequestError invalid JSON</code></td>
+<td>never convert</td>
+</tr>
+<tr>
+<td><code>msg_ttl</code> is truncated with <code>int()</code>: 1.9 becomes 1, 0.5 is rejected</td>
+<td>whole seconds</td>
+</tr>
+<tr>
+<td><code>publish_async</code>: a publish the server rejects leaves its future unresolved forever; <code>publish_async_completed()</code> hangs</td>
+<td>wait with a timeout, <code>cancel()</code> unfinished futures and treat them as failed; check <code>exception()</code> on finished ones (<a href="05-jetstream-streams-and-publishing.html#8-concurrent-publishing">05</a>)</td>
+</tr>
+<tr>
+<td><code>add_consumer</code> is create-or-update; omitted fields revert. <code>update_stream</code> replaces the config</td>
+<td>send the full config</td>
+</tr>
+<tr>
+<td><code>pull_subscribe</code> on an existing durable silently ignores <code>config</code> and filter</td>
+<td>provision, then bind</td>
+</tr>
+<tr>
+<td><code>pull_subscribe_bind</code> to a missing consumer succeeds; <code>fetch</code> fails</td>
+<td>handle in the loop</td>
+</tr>
+<tr>
+<td><code>ack()</code>, <code>nak()</code>, <code>term()</code> return before the server applies them; consumer info can lag</td>
+<td><code>ack_sync()</code> when it matters; poll in tests</td>
+</tr>
+<tr>
+<td><code>fetch(n)</code> may return fewer than <code>n</code></td>
+<td>do not index blindly</td>
+</tr>
+<tr>
+<td><code>nak()</code> redelivers immediately. With <code>backoff</code>, <code>nak(delay=d)</code> waits <code>d + backoff[n-1] - backoff[0]</code></td>
+<td>no <code>backoff</code> if you nak with delays</td>
+</tr>
+<tr>
+<td><code>term()</code> on a work-queue stream deletes the message</td>
+<td>publish to DLQ first</td>
+</tr>
+<tr>
+<td>Callback <code>subscribe</code> auto-acks on return</td>
+<td>prefer pull; or <code>manual_ack=True</code></td>
+</tr>
+<tr>
+<td>Ordered consumer: <code>consumer_info()</code> raised <code>NotFoundError</code> after a reset (once)</td>
+<td>do not depend on it</td>
+</tr>
+<tr>
+<td>Ordered consumer from <code>BY_START_TIME</code> stops after its first reset (source; fixed upstream after 2.17.0)</td>
+<td>avoid that combination</td>
+</tr>
+</tbody>
+</table>
+<p>KV and services (details in <a href="08-kv-objectstore-services.html">08</a>):</p>
+<table>
+<thead>
+<tr>
+<th>Trap</th>
+<th>Rule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kv.update</code> without <code>last</code> fails on an existing key</td>
+<td><code>put</code> for blind writes</td>
+</tr>
+<tr>
+<td>Empty value reads as <code>None</code></td>
+<td>do not store empty values</td>
+</tr>
+<tr>
+<td>With <code>limit_marker_ttl</code>, an expired key returns <code>value=None</code> instead of <code>KeyNotFoundError</code>, and <code>create</code> fails</td>
+<td>treat <code>None</code> as absent</td>
+</tr>
+<tr>
+<td><code>keys(filters=[...])</code> is a substring match; <code>keys()</code> on empty raises <code>NoKeysError</code></td>
+<td>filter yourself; catch it</td>
+</tr>
+<tr>
+<td><code>nats.micro</code>: <code>svc.stop()</code> before <code>nc.drain()</code> loses queued requests</td>
+<td>drain the connection only</td>
+</tr>
+<tr>
+<td><code>nats.micro</code> sends <code>repr(exception)</code> to the caller</td>
+<td>catch inside handlers</td>
+</tr>
+<tr>
+<td><code>nc.request</code> does not raise on a service error</td>
+<td>check <code>Nats-Service-Error-Code</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="sources">Sources</h2>
+<ul>
+<li>https://github.com/nats-io/nats.py</li>
+<li>https://github.com/nats-io/nats.py/blob/main/nats/CHANGELOG.md</li>
+<li>https://github.com/nats-io/nats.py/issues/1113</li>
+<li>https://github.com/nats-io/nats.py/pull/1116</li>
+<li>https://github.com/nats-io/nats.py/issues/1094</li>
+<li>https://pypi.org/project/nats-py/</li>
+<li>https://pypi.org/project/nats-core/</li>
+<li>https://pypi.org/project/nats-jetstream/</li>
+<li>https://pypi.org/project/faststream/</li>
+<li>https://github.com/ag2ai/faststream</li>
+<li>https://github.com/synadia-io/orbit.py</li>
+<li>https://docs.python.org/3/library/asyncio-task.html</li>
+<li>https://docs.pydantic.dev/latest/</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in nats/.</footer>
+</body>
+</html>

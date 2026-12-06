@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open questions, unverified and experimental items (2026-12-05)</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="components-state-effects.html">Components & Effects</a><a href="async-data-and-forms.html">Async & Forms</a><a href="newer-apis.html">Newer APIs</a><a href="react-compiler.html">Compiler</a><a href="tooling-setup.html">Tooling</a><a href="react-doctor.html">react-doctor</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="open-questions-unverified-and-experimental-items-2026-12-05">Open questions, unverified and experimental items (2026-12-05)</h1>
+<p>Not linked from the index on purpose. Do not treat anything here as a rule.</p>
+<h2 id="sources-disagree">Sources disagree</h2>
+<ul>
+<li>react.dev <code>useTransition</code>/<code>useActionState</code> pages say concurrent Transitions/Actions are batched together; the 19.3 CHANGELOG says Transitions now render independently (#37290). The guide follows the CHANGELOG for rendering; Action batching was not tested.</li>
+<li>react.dev lists <code>component-hook-factories</code> among <code>recommended</code> lint rules; neither preset in <code>eslint-plugin-react-hooks</code> 7.1.1 enables it.</li>
+<li>react.dev and the plugin README point to <code>recommended-latest</code> for compiler rules; the 7.1.1 package shows <code>recommended</code> already enables them. The guide follows the package.</li>
+<li>react.dev documents <code>FragmentInstance.compareDocumentPosition</code>; <code>@types/react-dom</code> 19.3.0 does not declare it (nor the <code>reactFragments</code> element property).</li>
+</ul>
+<h2 id="experimental-or-moving">Experimental or moving</h2>
+<ul>
+<li>Native compiler (<code>react({ compiler: true })</code>, <code>oxc-transform-react</code>): experimental. oxc lists <code>config</code>, <code>gating</code>, <code>fbt</code>, <code>memoized-effect-dependencies</code> as not implemented.</li>
+<li><code>@vitejs/plugin-react</code> 6.3.1 peers <code>oxc-transform-react &gt;=0.152.0 &lt;0.157.0</code>; npm latest is 0.158.0, so installing <code>@latest</code> fails with ERESOLVE.</li>
+<li><code>&lt;Suspense defer&gt;</code>: experimental.</li>
+<li>TypeScript 7.1 may bring a new API; recheck the 6.0 alias once typescript-eslint supports TS 7 (issue 12518).</li>
+<li>React docs say <code>forwardRef</code> and <code>Context.Provider</code> will be deprecated later; no date verified.</li>
+</ul>
+<h2 id="not-verified">Not verified</h2>
+<ul>
+<li>Runtime behaviour of the examples: they type-check (TS 7.0.2) and pass the ESLint config in <a href="tooling-setup.html">tooling-setup.md</a>, but were not run in a browser or tests.</li>
+<li>The Vite + Babel 8 compiler config was build-tested with a trivial component only.</li>
+<li>Oxlint compiler-rule setup comes from the oxc blog; not run.</li>
+<li>react-doctor was not executed. Flags, rule ids, severities and config keys come from its docs and a static read of the 0.9.23 packages. Exactly what the score API and crash reports send was not checked.</li>
+<li>Reports that Meta's Rust compiler port is work in progress and that Rolldown withdrew an integration (InfoQ, July 2026) were not checked against primary sources.</li>
+<li>19.3.1 has no entry in CHANGELOG.md; the research notes (GitHub releases) describe it as an RSC-only transport change.</li>
+<li>React 19.1 release blog was not read.</li>
+</ul>
+<h2 id="decisions-for-the-project-owner">Decisions for the project owner</h2>
+<ul>
+<li>react-doctor's licence is a modified MIT that requires permission for some uses (including as input to automated ML training pipelines, and resale as a service). Check it before adopting in CI.</li>
+<li>react-doctor's bundled agent skill fetches instructions from react.doctor at run time. Decide whether agents may install it at all.</li>
+<li>No testing guide was written (only: import <code>act</code> from <code>react</code>).</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in react19/.</footer>
+</body>
+</html>

@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Core NATS (Python)</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="01-server-and-security.html">01 Server &amp; Security</a><a href="02-core-nats.html" aria-current="page">02 Core NATS</a><a href="03-python-client.html">03 Python</a><a href="04-jetstream-concepts.html">04 JS Concepts</a><a href="05-jetstream-streams-and-publishing.html">05 Streams</a><a href="06-jetstream-consumers.html">06 Consumers</a><a href="07-jetstream-patterns.html">07 Patterns</a><a href="08-kv-objectstore-services.html">08 KV &amp; Services</a><a href="09-typescript.html">09 TypeScript</a><a href="10-testing-and-operations.html">10 Testing &amp; Ops</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="core-nats-python">Core NATS (Python)</h1>
+<p>Checked 2026-12-05 with nats-server 2.15.3 and nats-py 2.17.0 (Python 3.13). &quot;Observed&quot; means seen in a local single-server experiment, not a documented guarantee. Programs read <code>NATS_URL</code>.</p>
+<p>Siblings: <a href="index.html">INDEX</a>, <a href="01-server-and-security.html">server and security</a>, <a href="03-python-client.html">Python client</a>, <a href="04-jetstream-concepts.html">JetStream concepts</a>, <a href="05-jetstream-streams-and-publishing.html">publishing</a>, <a href="06-jetstream-consumers.html">consumers</a>, <a href="08-kv-objectstore-services.html">KV, objects, services</a>, <a href="10-testing-and-operations.html">testing and operations</a>.</p>
+<h2 id="core-or-jetstream">Core or JetStream</h2>
+<p>Core NATS is <strong>at-most-once</strong>: no storage, no ack, no redelivery. A message with no live subscriber is gone.</p>
+<table>
+<thead>
+<tr>
+<th>Need</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Latest-value telemetry, price ticks, cache invalidation</td>
+<td>Core pub/sub</td>
+</tr>
+<tr>
+<td>Synchronous query or command where the caller handles failure</td>
+<td>Core request-reply (or <a href="08-kv-objectstore-services.html">micro service</a>)</td>
+</tr>
+<tr>
+<td>Work must survive a crash, restart or offline consumer; redelivery; replay</td>
+<td>JetStream</td>
+</tr>
+<tr>
+<td>Publisher must know the message was stored</td>
+<td>JetStream publish (PubAck)</td>
+</tr>
+<tr>
+<td>Latest value per key, compare-and-set</td>
+<td><a href="08-kv-objectstore-services.html">KV</a></td>
+</tr>
+<tr>
+<td>Payload above <code>max_payload</code></td>
+<td><a href="08-kv-objectstore-services.html">Object Store claim-check</a></td>
+</tr>
+</tbody>
+</table>
+<p>MUST NOT build retries and acks on top of core pub/sub to imitate durability. Use JetStream.</p>
+<h2 id="subjects">Subjects</h2>
+<ul>
+<li>MUST use dot-separated tokens, general to specific. Event subjects in this set are <code>&lt;domain&gt;[.&lt;entity&gt;][.&lt;scope&gt;].&lt;id&gt;.&lt;event&gt;</code>, e.g. <code>orders.1234.created</code> or <code>billing.invoice.eu.1234.paid</code>; job queues use <code>&lt;domain&gt;.jobs.&lt;kind&gt;</code>. Put tokens you filter or authorize on in the subject.</li>
+<li>MUST limit tokens to <code>A-Za-z0-9_-</code> by convention. Subjects are case-sensitive; whitespace is forbidden. Aim for at most about 16 tokens and 256 characters.</li>
+<li>MUST NOT put payload data, request IDs or correlation IDs in subjects (use headers). Stable entity IDs you filter on are fine.</li>
+<li>MUST NOT use <code>$...</code> (system: <code>$JS</code>, <code>$KV</code>, <code>$O</code>, <code>$SRV</code>, <code>$SYS</code>) or <code>_INBOX...</code> for application subjects.</li>
+<li>MUST validate every untrusted value before interpolating it. Observed: publishing to <code>a.*</code> is accepted and delivered as a literal subject to <code>a.*</code> and <code>a.&gt;</code> subscribers; a <code>.</code> in an ID silently adds a token.</li>
+<li>Add a version token (<code>orders.v2...</code>) only for incompatible changes that must run side by side. Subjects are expensive to change later: agree the scheme first.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Pattern</th>
+<th>Matches</th>
+<th>Does not match</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>a.*</code></td>
+<td><code>a.b</code></td>
+<td><code>a</code>, <code>a.b.c</code></td>
+</tr>
+<tr>
+<td><code>a.&gt;</code> (<code>&gt;</code> only as last token)</td>
+<td><code>a.b</code>, <code>a.b.c</code></td>
+<td><code>a</code></td>
+</tr>
+<tr>
+<td><code>&gt;</code></td>
+<td>everything the account permits</td>
+<td></td>
+</tr>
+<tr>
+<td><code>A.*</code></td>
+<td><code>A.b</code></td>
+<td><code>a.b</code></td>
+</tr>
+</tbody>
+</table>
+<p>nats-py rejects <code>a..b</code>, <code>a.&gt;.b</code>, <code>a.b*</code> on <strong>subscribe</strong> (<code>BadSubjectError</code>). On publish it only rejects empty subjects and whitespace.</p>
+<h2 id="pubsub-queue-groups-scatter-gather">Pub/sub, queue groups, scatter-gather</h2>
+<ul>
+<li><code>publish</code> only buffers to the socket. <code>await nc.flush()</code> proves the server received it, not that anyone processed it.</li>
+<li>MUST <code>await nc.flush()</code> after subscribing if <strong>another</strong> connection will publish immediately (observed without it: 75 of 200 messages lost). Never use <code>sleep</code> for this.</li>
+<li>Every plain subscriber gets every message; overlapping subscriptions on one connection each get a copy.</li>
+<li>A queue group delivers each message to one member, picked at random regardless of load. Each distinct group gets its own copy. No redelivery if the member dies mid-processing.</li>
+<li>MUST give all instances of a service the same stable queue name, or every replica does the work.</li>
+<li>Ordering: observed in order from one publishing connection to one subscription. MUST NOT rely on order across publishers, queue members or concurrent handlers.</li>
+<li>Scatter-gather: responders subscribe <strong>without</strong> a queue group; publish with <code>reply=nc.new_inbox()</code> (<code>request</code> returns only one reply). MUST bound by a deadline, optionally by count and stall gap; treat results as partial.</li>
+<li>With no subscribers, your inbox receives an empty message with header <code>Status: 503</code>. MUST NOT count it as a reply.</li>
+</ul>
+<h2 id="headers-and-payload-limits">Headers and payload limits</h2>
+<ul>
+<li>Headers are <code>dict[str, str]</code> (non-string values fail). <code>msg.headers</code> is <code>None</code> when absent; lookup is case-sensitive. Values are trimmed and CR/LF become spaces. <code>Nats-</code> keys are reserved. Small metadata only.</li>
+<li><code>max_payload</code> defaults to 1 MiB and counts <strong>headers plus body</strong>. Read it from <code>nc.max_payload</code>.</li>
+<li>Body alone too big: <code>MaxPayloadError</code>, connection survives.</li>
+<li><strong>Trap:</strong> nats-py checks only <code>len(payload)</code>. If headers push it over, the server drops the socket and the client goes CLOSED with <strong>no reconnect</strong>. MUST check the combined size (<code>wire_size</code> in <code>core_basics.py</code>).</li>
+<li>Do not raise <code>max_payload</code> to ship files (the server warns above 8 MB). Use Object Store.</li>
+</ul>
+<h2 id="request-reply">Request-reply</h2>
+<p><code>request</code> publishes with a unique <code>_INBOX</code> reply subject and returns the <strong>first</strong> reply.</p>
+<table>
+<thead>
+<tr>
+<th>Outcome</th>
+<th>nats-py</th>
+<th>Meaning</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Reply</td>
+<td><code>Msg</code></td>
+<td>check your error header</td>
+<td>handle</td>
+</tr>
+<tr>
+<td>No subscriber</td>
+<td><code>nats.errors.NoRespondersError</code>, immediate</td>
+<td>nothing received it</td>
+<td>back off with jitter, retry, or report unavailable</td>
+</tr>
+<tr>
+<td>No reply in time</td>
+<td><code>nats.errors.TimeoutError</code> (subclasses <code>asyncio.TimeoutError</code>)</td>
+<td><strong>unknown</strong>: it may have run</td>
+<td>retry only if idempotent</td>
+</tr>
+<tr>
+<td>Permission denied</td>
+<td>plain <code>TimeoutError</code>; violation only in <code>error_cb</code></td>
+<td>config bug</td>
+<td>fix permissions</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>MUST catch <code>NoRespondersError</code> separately: it is <strong>not</strong> a subclass of the timeout error.</li>
+<li>MUST pass <code>timeout=</code>. The default is 0.5 s. Size it from responder p99 (about 2-3x).</li>
+<li>No-responders is only raised when <em>no</em> subscription matches. Observed: any wildcard tap (<code>audit.&gt;</code>) turns it into a timeout.</li>
+<li>A request that timed out <strong>while disconnected stays buffered and is delivered after reconnect</strong> (observed). Responders MUST tolerate late and duplicate requests.</li>
+<li><code>msg.respond(data)</code> <strong>copies the request's headers onto the reply</strong>, including any auth or trace header. When requests carry headers, MUST reply with <code>nc.publish(msg.reply, data, headers=...)</code>.</li>
+<li>Errors are your own convention: a handler that raises sends nothing; the exception goes to <code>error_cb</code> and the caller times out. MUST catch and reply with an error.</li>
+<li>MUST NOT <code>request</code> from a callback to a subject served by the same subscription: callbacks are sequential, so it times out.</li>
+</ul>
+<p>One program for subjects, request outcomes, scatter-gather and size limits (queue groups also appear in <code>nats_service.py</code> below):</p>
+<figure class="code long"><figcaption>Python</figcaption><pre class="hl"><code><span class="c1"># file: core_basics.py</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">random</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">re</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">uuid</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">nats</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.errors</span><span class="w"> </span><span class="kn">import</span> <span class="n">NoRespondersError</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.errors</span><span class="w"> </span><span class="kn">import</span> <span class="ne">TimeoutError</span> <span class="k">as</span> <span class="n">NatsTimeoutError</span>
+
+<span class="n">URL</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"NATS_URL"</span><span class="p">,</span> <span class="s2">"nats://localhost:4222"</span><span class="p">)</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">RemoteError</span><span class="p">(</span><span class="ne">Exception</span><span class="p">):</span>
+    <span class="k">pass</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">token</span><span class="p">(</span><span class="n">value</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Validate one untrusted subject token."""</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">re</span><span class="o">.</span><span class="n">fullmatch</span><span class="p">(</span><span class="sa">r</span><span class="s2">"[A-Za-z0-9_-]+"</span><span class="p">,</span> <span class="n">value</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"unsafe subject token: </span><span class="si">{</span><span class="n">value</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">value</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">wire_size</span><span class="p">(</span><span class="n">payload</span><span class="p">:</span> <span class="nb">bytes</span><span class="p">,</span> <span class="n">headers</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Bytes the server counts against max_payload."""</span>
+    <span class="k">if</span> <span class="n">headers</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="n">payload</span><span class="p">)</span>
+    <span class="n">lines</span> <span class="o">=</span> <span class="nb">sum</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">k</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span><span class="o">.</span><span class="n">encode</span><span class="p">())</span> <span class="o">+</span> <span class="nb">len</span><span class="p">(</span><span class="n">v</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span><span class="o">.</span><span class="n">encode</span><span class="p">())</span> <span class="o">+</span> <span class="mi">4</span> <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">headers</span><span class="o">.</span><span class="n">items</span><span class="p">())</span>
+    <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="sa">b</span><span class="s2">"NATS/1.0</span><span class="se">\r\n</span><span class="s2">"</span><span class="p">)</span> <span class="o">+</span> <span class="n">lines</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">+</span> <span class="nb">len</span><span class="p">(</span><span class="n">payload</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">call</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">subject</span><span class="p">,</span> <span class="n">data</span><span class="o">=</span><span class="sa">b</span><span class="s2">""</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">attempts</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">idempotent</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bytes</span><span class="p">:</span>
+    <span class="n">headers</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"Request-Id"</span><span class="p">:</span> <span class="n">uuid</span><span class="o">.</span><span class="n">uuid4</span><span class="p">()</span><span class="o">.</span><span class="n">hex</span><span class="p">}</span>  <span class="c1"># same id on every attempt, for dedupe</span>
+    <span class="k">for</span> <span class="n">attempt</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">attempts</span> <span class="o">+</span> <span class="mi">1</span><span class="p">):</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">msg</span> <span class="o">=</span> <span class="k">await</span> <span class="n">nc</span><span class="o">.</span><span class="n">request</span><span class="p">(</span><span class="n">subject</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="n">timeout</span><span class="p">,</span> <span class="n">headers</span><span class="o">=</span><span class="n">headers</span><span class="p">)</span>
+        <span class="k">except</span> <span class="n">NoRespondersError</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">attempt</span> <span class="o">==</span> <span class="n">attempts</span><span class="p">:</span>
+                <span class="k">raise</span>
+        <span class="k">except</span> <span class="n">NatsTimeoutError</span><span class="p">:</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">idempotent</span> <span class="ow">or</span> <span class="n">attempt</span> <span class="o">==</span> <span class="n">attempts</span><span class="p">:</span>
+                <span class="k">raise</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">msg</span><span class="o">.</span><span class="n">headers</span> <span class="ow">and</span> <span class="s2">"Error-Code"</span> <span class="ow">in</span> <span class="n">msg</span><span class="o">.</span><span class="n">headers</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="n">RemoteError</span><span class="p">(</span><span class="n">msg</span><span class="o">.</span><span class="n">headers</span><span class="p">[</span><span class="s2">"Error-Code"</span><span class="p">],</span> <span class="n">msg</span><span class="o">.</span><span class="n">headers</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"Error"</span><span class="p">))</span>
+            <span class="k">return</span> <span class="n">msg</span><span class="o">.</span><span class="n">data</span>
+        <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mf">0.05</span> <span class="o">*</span> <span class="mi">2</span><span class="o">**</span><span class="n">attempt</span><span class="p">))</span>
+    <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"attempts must be &gt;= 1"</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">gather</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">subject</span><span class="p">,</span> <span class="n">data</span><span class="o">=</span><span class="sa">b</span><span class="s2">""</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">deadline</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">stall</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">max_replies</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">:</span>
+    <span class="n">loop</span> <span class="o">=</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">get_running_loop</span><span class="p">()</span>
+    <span class="n">inbox</span> <span class="o">=</span> <span class="n">nc</span><span class="o">.</span><span class="n">new_inbox</span><span class="p">()</span>
+    <span class="n">sub</span> <span class="o">=</span> <span class="k">await</span> <span class="n">nc</span><span class="o">.</span><span class="n">subscribe</span><span class="p">(</span><span class="n">inbox</span><span class="p">)</span>
+    <span class="n">replies</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">nc</span><span class="o">.</span><span class="n">publish</span><span class="p">(</span><span class="n">subject</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="n">reply</span><span class="o">=</span><span class="n">inbox</span><span class="p">)</span>
+        <span class="n">end</span> <span class="o">=</span> <span class="n">loop</span><span class="o">.</span><span class="n">time</span><span class="p">()</span> <span class="o">+</span> <span class="n">deadline</span>
+        <span class="k">while</span> <span class="n">max_replies</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="n">replies</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">max_replies</span><span class="p">:</span>
+            <span class="n">wait</span> <span class="o">=</span> <span class="n">end</span> <span class="o">-</span> <span class="n">loop</span><span class="o">.</span><span class="n">time</span><span class="p">()</span>
+            <span class="k">if</span> <span class="n">replies</span> <span class="ow">and</span> <span class="n">stall</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">wait</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">wait</span><span class="p">,</span> <span class="n">stall</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">wait</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
+                <span class="k">break</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="n">msg</span> <span class="o">=</span> <span class="k">await</span> <span class="n">sub</span><span class="o">.</span><span class="n">next_msg</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="n">wait</span><span class="p">)</span>
+            <span class="k">except</span> <span class="n">nats</span><span class="o">.</span><span class="n">errors</span><span class="o">.</span><span class="n">TimeoutError</span><span class="p">:</span>
+                <span class="k">break</span>
+            <span class="k">if</span> <span class="n">msg</span><span class="o">.</span><span class="n">headers</span> <span class="ow">and</span> <span class="n">msg</span><span class="o">.</span><span class="n">headers</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"Status"</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"503"</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="n">NoRespondersError</span>
+            <span class="n">replies</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">msg</span><span class="p">)</span>
+    <span class="k">finally</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">sub</span><span class="o">.</span><span class="n">unsubscribe</span><span class="p">()</span>
+    <span class="k">return</span> <span class="n">replies</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="n">server</span> <span class="o">=</span> <span class="k">await</span> <span class="n">nats</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="n">URL</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="s2">"guide-responder"</span><span class="p">)</span>
+    <span class="n">client</span> <span class="o">=</span> <span class="k">await</span> <span class="n">nats</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="n">URL</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="s2">"guide-client"</span><span class="p">)</span>
+
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">double</span><span class="p">(</span><span class="n">msg</span><span class="p">):</span>  <span class="c1"># callbacks MUST be coroutine functions</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">body</span><span class="p">,</span> <span class="n">headers</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">msg</span><span class="o">.</span><span class="n">data</span><span class="p">)</span> <span class="o">*</span> <span class="mi">2</span><span class="p">)</span><span class="o">.</span><span class="n">encode</span><span class="p">(),</span> <span class="kc">None</span>
+        <span class="k">except</span> <span class="ne">ValueError</span><span class="p">:</span>
+            <span class="n">body</span><span class="p">,</span> <span class="n">headers</span> <span class="o">=</span> <span class="sa">b</span><span class="s2">""</span><span class="p">,</span> <span class="p">{</span><span class="s2">"Error-Code"</span><span class="p">:</span> <span class="s2">"400"</span><span class="p">,</span> <span class="s2">"Error"</span><span class="p">:</span> <span class="s2">"not an integer"</span><span class="p">}</span>
+        <span class="k">await</span> <span class="n">server</span><span class="o">.</span><span class="n">publish</span><span class="p">(</span><span class="n">msg</span><span class="o">.</span><span class="n">reply</span><span class="p">,</span> <span class="n">body</span><span class="p">,</span> <span class="n">headers</span><span class="o">=</span><span class="n">headers</span><span class="p">)</span>  <span class="c1"># not msg.respond: it echoes headers</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">region</span><span class="p">(</span><span class="n">name</span><span class="p">):</span>
+        <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">cb</span><span class="p">(</span><span class="n">msg</span><span class="p">):</span>
+            <span class="k">await</span> <span class="n">server</span><span class="o">.</span><span class="n">publish</span><span class="p">(</span><span class="n">msg</span><span class="o">.</span><span class="n">reply</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">cb</span>
+
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">silent</span><span class="p">(</span><span class="n">msg</span><span class="p">):</span>
+        <span class="k">pass</span>
+
+    <span class="k">await</span> <span class="n">server</span><span class="o">.</span><span class="n">subscribe</span><span class="p">(</span><span class="s2">"guide.math.double"</span><span class="p">,</span> <span class="n">queue</span><span class="o">=</span><span class="s2">"math"</span><span class="p">,</span> <span class="n">cb</span><span class="o">=</span><span class="n">double</span><span class="p">)</span>
+    <span class="k">await</span> <span class="n">server</span><span class="o">.</span><span class="n">subscribe</span><span class="p">(</span><span class="s2">"guide.math.silent"</span><span class="p">,</span> <span class="n">cb</span><span class="o">=</span><span class="n">silent</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="sa">b</span><span class="s2">"eu"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"us"</span><span class="p">):</span>
+        <span class="k">await</span> <span class="n">server</span><span class="o">.</span><span class="n">subscribe</span><span class="p">(</span><span class="s2">"guide.region.ping"</span><span class="p">,</span> <span class="n">cb</span><span class="o">=</span><span class="n">region</span><span class="p">(</span><span class="n">name</span><span class="p">))</span>  <span class="c1"># no queue: all answer</span>
+    <span class="k">await</span> <span class="n">server</span><span class="o">.</span><span class="n">flush</span><span class="p">()</span>  <span class="c1"># interest is registered before another connection publishes</span>
+
+    <span class="k">assert</span> <span class="k">await</span> <span class="n">call</span><span class="p">(</span><span class="n">client</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"guide.math.</span><span class="si">{</span><span class="n">token</span><span class="p">(</span><span class="s1">'double'</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"21"</span><span class="p">)</span> <span class="o">==</span> <span class="sa">b</span><span class="s2">"42"</span>
+    <span class="k">for</span> <span class="n">subject</span><span class="p">,</span> <span class="n">data</span> <span class="ow">in</span> <span class="p">[(</span><span class="s2">"guide.math.double"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"x"</span><span class="p">),</span> <span class="p">(</span><span class="s2">"guide.math.nobody"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">""</span><span class="p">),</span> <span class="p">(</span><span class="s2">"guide.math.silent"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">""</span><span class="p">)]:</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">await</span> <span class="n">call</span><span class="p">(</span><span class="n">client</span><span class="p">,</span> <span class="n">subject</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mf">0.3</span><span class="p">)</span>
+        <span class="k">except</span> <span class="p">(</span><span class="n">RemoteError</span><span class="p">,</span> <span class="n">NoRespondersError</span><span class="p">,</span> <span class="n">NatsTimeoutError</span><span class="p">)</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
+            <span class="nb">print</span><span class="p">(</span><span class="n">subject</span><span class="p">,</span> <span class="nb">type</span><span class="p">(</span><span class="n">exc</span><span class="p">)</span><span class="o">.</span><span class="vm">__name__</span><span class="p">,</span> <span class="n">exc</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">AssertionError</span><span class="p">(</span><span class="s2">"expected a failure"</span><span class="p">)</span>
+
+    <span class="n">got</span> <span class="o">=</span> <span class="k">await</span> <span class="n">gather</span><span class="p">(</span><span class="n">client</span><span class="p">,</span> <span class="s2">"guide.region.ping"</span><span class="p">,</span> <span class="n">deadline</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">stall</span><span class="o">=</span><span class="mf">0.2</span><span class="p">)</span>
+    <span class="k">assert</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">m</span><span class="o">.</span><span class="n">data</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="n">got</span><span class="p">)</span> <span class="o">==</span> <span class="p">[</span><span class="sa">b</span><span class="s2">"eu"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"us"</span><span class="p">]</span>
+
+    <span class="n">headers</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"Trace-Id"</span><span class="p">:</span> <span class="s2">"abc123"</span><span class="p">}</span>  <span class="c1"># largest publish that fits, headers included</span>
+    <span class="n">body</span> <span class="o">=</span> <span class="sa">b</span><span class="s2">"x"</span> <span class="o">*</span> <span class="p">(</span><span class="n">client</span><span class="o">.</span><span class="n">max_payload</span> <span class="o">-</span> <span class="n">wire_size</span><span class="p">(</span><span class="sa">b</span><span class="s2">""</span><span class="p">,</span> <span class="n">headers</span><span class="p">))</span>
+    <span class="k">assert</span> <span class="n">wire_size</span><span class="p">(</span><span class="n">body</span><span class="p">,</span> <span class="n">headers</span><span class="p">)</span> <span class="o">==</span> <span class="n">client</span><span class="o">.</span><span class="n">max_payload</span>
+    <span class="k">await</span> <span class="n">client</span><span class="o">.</span><span class="n">publish</span><span class="p">(</span><span class="s2">"guide.big"</span><span class="p">,</span> <span class="n">body</span><span class="p">,</span> <span class="n">headers</span><span class="o">=</span><span class="n">headers</span><span class="p">)</span>
+    <span class="k">await</span> <span class="n">client</span><span class="o">.</span><span class="n">flush</span><span class="p">()</span>
+    <span class="k">assert</span> <span class="n">client</span><span class="o">.</span><span class="n">is_connected</span>
+
+    <span class="k">await</span> <span class="n">client</span><span class="o">.</span><span class="n">drain</span><span class="p">()</span>
+    <span class="k">await</span> <span class="n">server</span><span class="o">.</span><span class="n">drain</span><span class="p">()</span>
+
+
+<span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span></code></pre></figure>
+<h2 id="slow-consumers">Slow consumers</h2>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Cause</th>
+<th>Effect</th>
+<th>Detect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Client side</td>
+<td>callback slower than arrival; per subscription 524288 msgs / 128 MiB (<code>pending_msgs_limit</code>, <code>pending_bytes_limit</code>)</td>
+<td><strong>new messages dropped</strong>, connection stays</td>
+<td><code>SlowConsumerError</code> in <code>error_cb</code>, once per drop (<code>.subject</code>)</td>
+</tr>
+<tr>
+<td>Server side</td>
+<td>client does not read its socket (e.g. blocked event loop)</td>
+<td>server closes the connection</td>
+<td>disconnect; <code>slow_consumers</code> in <code>/varz</code></td>
+</tr>
+</tbody>
+</table>
+<p>MUST set <code>error_cb</code>, size limits to peak rate times tolerated lag (bytes too), and scale out with a queue group rather than only raising limits.</p>
+<h2 id="concurrency-and-handlers">Concurrency and handlers</h2>
+<ul>
+<li>nats-py runs <strong>one callback at a time per subscription</strong>. Observed: three 0.2 s messages finished at 0.2, 0.4, 0.6 s; another subscription ran in parallel.</li>
+<li>For I/O-bound concurrency, dispatch to tasks behind a semaphore <strong>acquired in the callback</strong>, so excess stays in the bounded pending queue. Keep task references, and catch inside the task (<code>error_cb</code> does not see task exceptions).</li>
+<li>Keep sequential callbacks when order matters.</li>
+<li>MUST NOT block the event loop (<code>time.sleep</code>, sync HTTP/DB, heavy CPU): it stalls every subscription and pings. Use <code>asyncio.to_thread</code> or a process pool.</li>
+</ul>
+<h2 id="production-connection-and-shutdown">Production connection and shutdown</h2>
+<ul>
+<li>MUST use one long-lived connection per process, <code>name=</code> it, and set <code>error_cb</code>, <code>disconnected_cb</code>, <code>reconnected_cb</code>, <code>closed_cb</code>.</li>
+<li>MUST set <code>max_reconnect_attempts=-1</code> for services (default 60 attempts, 2 s apart, then CLOSED for good).</li>
+<li>MUST wrap <code>connect</code> in <code>asyncio.wait_for</code>: with some options (including <code>-1</code>) it blocks forever if the server is down.</li>
+<li>MUST treat an unexpected <code>closed_cb</code> as fatal and exit non-zero. Some server errors close the connection permanently. <code>closed_cb</code> also fires on a normal drain.</li>
+<li>While disconnected, publishes are buffered (2 MB <code>pending_size</code>, then <code>OutboundBufferLimitError</code>) and sent after reconnect; they are lost if the process exits first. Subscriptions are restored; messages published by others meanwhile are lost.</li>
+<li><strong>Trap:</strong> During <code>nc.drain()</code> a handler can still <code>publish</code>, <code>respond</code> and <code>msg.ack()</code>, but every call that waits for a reply (<code>nc.request</code>, <code>js.publish</code>, <code>ack_sync</code>, and so KV and Object Store) times out, because drain also unsubscribes the reply inbox. The server may already have acted (observed: the JetStream message was stored and the ack applied). If handlers make such calls, MUST drain your subscriptions first, finish handlers, then drain the connection (<code>nats.micro</code> differs: <a href="08-kv-objectstore-services.html#services-natsmicro">08</a>).</li>
+<li><strong>Trap:</strong> a pull subscription still subscribed after a <code>fetch</code> that got nothing makes <code>nc.drain()</code> block for the whole <code>drain_timeout</code> (default 30 s); <code>DrainTimeoutError</code> goes to <code>error_cb</code> and <code>drain()</code> returns normally. <code>unsubscribe()</code> it first (<a href="06-jetstream-consumers.html">06</a>).</li>
+<li><code>nc.drain()</code> waits for running callbacks, <strong>not</strong> for tasks you spawned. It raises <code>ConnectionReconnectingError</code> while reconnecting; then <code>close()</code>.</li>
+<li>The shutdown budget below (10 s + 15 s + final drain) MUST fit the orchestrator's kill grace period.</li>
+</ul>
+<figure class="code long"><figcaption>Python</figcaption><pre class="hl"><code><span class="c1"># file: nats_service.py</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">signal</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">nats</span>
+
+<span class="n">URL</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"NATS_URL"</span><span class="p">,</span> <span class="s2">"nats://localhost:4222"</span><span class="p">)</span>
+<span class="n">log</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"nats_service"</span><span class="p">)</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">BadRequest</span><span class="p">(</span><span class="ne">Exception</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Caller's fault; the text is sent back."""</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Runtime</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">stop</span> <span class="o">=</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">Event</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">lost</span> <span class="o">=</span> <span class="kc">False</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">nc</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_subs</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_tasks</span><span class="p">:</span> <span class="nb">set</span><span class="p">[</span><span class="n">asyncio</span><span class="o">.</span><span class="n">Task</span><span class="p">]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">connect</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="o">**</span><span class="n">options</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">on_error</span><span class="p">(</span><span class="n">exc</span><span class="p">):</span>
+            <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">exc</span><span class="p">,</span> <span class="n">nats</span><span class="o">.</span><span class="n">errors</span><span class="o">.</span><span class="n">SlowConsumerError</span><span class="p">):</span>
+                <span class="n">log</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"slow consumer: message DROPPED on </span><span class="si">%s</span><span class="s2">"</span><span class="p">,</span> <span class="n">exc</span><span class="o">.</span><span class="n">subject</span><span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">log</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"nats error: </span><span class="si">%r</span><span class="s2">"</span><span class="p">,</span> <span class="n">exc</span><span class="p">)</span>
+
+        <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">on_disconnected</span><span class="p">():</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">stop</span><span class="o">.</span><span class="n">is_set</span><span class="p">():</span>
+                <span class="n">log</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span><span class="s2">"nats disconnected"</span><span class="p">)</span>
+
+        <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">on_reconnected</span><span class="p">():</span>
+            <span class="n">log</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span><span class="s2">"nats reconnected"</span><span class="p">)</span>
+
+        <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">on_closed</span><span class="p">():</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">stop</span><span class="o">.</span><span class="n">is_set</span><span class="p">():</span>  <span class="c1"># unexpected and permanent</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">lost</span> <span class="o">=</span> <span class="kc">True</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">stop</span><span class="o">.</span><span class="n">set</span><span class="p">()</span>
+
+        <span class="bp">self</span><span class="o">.</span><span class="n">nc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">wait_for</span><span class="p">(</span>
+            <span class="n">nats</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="n">URL</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">","</span><span class="p">),</span> <span class="n">name</span><span class="o">=</span><span class="n">name</span><span class="p">,</span> <span class="n">max_reconnect_attempts</span><span class="o">=-</span><span class="mi">1</span><span class="p">,</span> <span class="n">error_cb</span><span class="o">=</span><span class="n">on_error</span><span class="p">,</span>
+                         <span class="n">disconnected_cb</span><span class="o">=</span><span class="n">on_disconnected</span><span class="p">,</span> <span class="n">reconnected_cb</span><span class="o">=</span><span class="n">on_reconnected</span><span class="p">,</span>
+                         <span class="n">closed_cb</span><span class="o">=</span><span class="n">on_closed</span><span class="p">,</span> <span class="o">**</span><span class="n">options</span><span class="p">),</span>  <span class="c1"># credentials, tls, inbox_prefix</span>
+            <span class="n">timeout</span><span class="o">=</span><span class="mi">15</span><span class="p">,</span>
+        <span class="p">)</span>
+
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">serve</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">subject</span><span class="p">,</span> <span class="n">queue</span><span class="p">,</span> <span class="n">handler</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">concurrency</span><span class="o">=</span><span class="mi">16</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mf">10.0</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""handler: async (Msg) -&gt; bytes."""</span>
+        <span class="n">slots</span> <span class="o">=</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">Semaphore</span><span class="p">(</span><span class="n">concurrency</span><span class="p">)</span>
+
+        <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">run</span><span class="p">(</span><span class="n">msg</span><span class="p">):</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="n">headers</span> <span class="o">=</span> <span class="kc">None</span>
+                <span class="k">try</span><span class="p">:</span>
+                    <span class="n">body</span> <span class="o">=</span> <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">wait_for</span><span class="p">(</span><span class="n">handler</span><span class="p">(</span><span class="n">msg</span><span class="p">),</span> <span class="n">timeout</span><span class="p">)</span>
+                <span class="k">except</span> <span class="n">BadRequest</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
+                    <span class="n">body</span><span class="p">,</span> <span class="n">headers</span> <span class="o">=</span> <span class="sa">b</span><span class="s2">""</span><span class="p">,</span> <span class="p">{</span><span class="s2">"Error-Code"</span><span class="p">:</span> <span class="s2">"400"</span><span class="p">,</span> <span class="s2">"Error"</span><span class="p">:</span> <span class="nb">str</span><span class="p">(</span><span class="n">exc</span><span class="p">)}</span>
+                <span class="k">except</span> <span class="ne">Exception</span><span class="p">:</span>
+                    <span class="n">log</span><span class="o">.</span><span class="n">exception</span><span class="p">(</span><span class="s2">"handler failed on </span><span class="si">%s</span><span class="s2">"</span><span class="p">,</span> <span class="n">msg</span><span class="o">.</span><span class="n">subject</span><span class="p">)</span>
+                    <span class="n">body</span><span class="p">,</span> <span class="n">headers</span> <span class="o">=</span> <span class="sa">b</span><span class="s2">""</span><span class="p">,</span> <span class="p">{</span><span class="s2">"Error-Code"</span><span class="p">:</span> <span class="s2">"500"</span><span class="p">,</span> <span class="s2">"Error"</span><span class="p">:</span> <span class="s2">"internal error"</span><span class="p">}</span>
+                <span class="k">if</span> <span class="n">msg</span><span class="o">.</span><span class="n">reply</span><span class="p">:</span>
+                    <span class="k">await</span> <span class="bp">self</span><span class="o">.</span><span class="n">nc</span><span class="o">.</span><span class="n">publish</span><span class="p">(</span><span class="n">msg</span><span class="o">.</span><span class="n">reply</span><span class="p">,</span> <span class="n">body</span><span class="p">,</span> <span class="n">headers</span><span class="o">=</span><span class="n">headers</span><span class="p">)</span>
+            <span class="k">except</span> <span class="n">nats</span><span class="o">.</span><span class="n">errors</span><span class="o">.</span><span class="n">Error</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
+                <span class="n">log</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"reply failed: </span><span class="si">%r</span><span class="s2">"</span><span class="p">,</span> <span class="n">exc</span><span class="p">)</span>
+            <span class="k">finally</span><span class="p">:</span>
+                <span class="n">slots</span><span class="o">.</span><span class="n">release</span><span class="p">()</span>
+
+        <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">dispatch</span><span class="p">(</span><span class="n">msg</span><span class="p">):</span>
+            <span class="k">await</span> <span class="n">slots</span><span class="o">.</span><span class="n">acquire</span><span class="p">()</span>  <span class="c1"># backpressure</span>
+            <span class="n">task</span> <span class="o">=</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">create_task</span><span class="p">(</span><span class="n">run</span><span class="p">(</span><span class="n">msg</span><span class="p">))</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_tasks</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">task</span><span class="p">)</span>
+            <span class="n">task</span><span class="o">.</span><span class="n">add_done_callback</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_tasks</span><span class="o">.</span><span class="n">discard</span><span class="p">)</span>
+
+        <span class="bp">self</span><span class="o">.</span><span class="n">_subs</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="k">await</span> <span class="bp">self</span><span class="o">.</span><span class="n">nc</span><span class="o">.</span><span class="n">subscribe</span><span class="p">(</span><span class="n">subject</span><span class="p">,</span> <span class="n">queue</span><span class="o">=</span><span class="n">queue</span><span class="p">,</span> <span class="n">cb</span><span class="o">=</span><span class="n">dispatch</span><span class="p">))</span>
+        <span class="k">await</span> <span class="bp">self</span><span class="o">.</span><span class="n">nc</span><span class="o">.</span><span class="n">flush</span><span class="p">()</span>
+
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">shutdown</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">stop</span><span class="o">.</span><span class="n">set</span><span class="p">()</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">nc</span><span class="o">.</span><span class="n">is_closed</span><span class="p">:</span>
+                <span class="k">return</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">nc</span><span class="o">.</span><span class="n">is_reconnecting</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="n">nats</span><span class="o">.</span><span class="n">errors</span><span class="o">.</span><span class="n">ConnectionReconnectingError</span>
+            <span class="c1"># 1. stop new deliveries; already queued messages are still dispatched</span>
+            <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">wait_for</span><span class="p">(</span><span class="n">asyncio</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="o">*</span><span class="p">(</span><span class="n">s</span><span class="o">.</span><span class="n">drain</span><span class="p">()</span> <span class="k">for</span> <span class="n">s</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_subs</span><span class="p">)),</span> <span class="mi">10</span><span class="p">)</span>
+            <span class="c1"># 2. finish handlers while requests and publishes still work</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_tasks</span><span class="p">:</span>
+                <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">wait</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_tasks</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mi">15</span><span class="p">)</span>
+            <span class="c1"># 3. flush and close</span>
+            <span class="k">await</span> <span class="bp">self</span><span class="o">.</span><span class="n">nc</span><span class="o">.</span><span class="n">drain</span><span class="p">()</span>
+        <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
+            <span class="n">log</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"drain failed: </span><span class="si">%r</span><span class="s2">"</span><span class="p">,</span> <span class="n">exc</span><span class="p">)</span>
+        <span class="k">finally</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">task</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_tasks</span><span class="p">:</span>
+                <span class="n">task</span><span class="o">.</span><span class="n">cancel</span><span class="p">()</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">nc</span><span class="o">.</span><span class="n">is_closed</span><span class="p">:</span>
+                <span class="k">await</span> <span class="bp">self</span><span class="o">.</span><span class="n">nc</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="n">rt</span> <span class="o">=</span> <span class="n">Runtime</span><span class="p">()</span>
+    <span class="n">loop</span> <span class="o">=</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">get_running_loop</span><span class="p">()</span>
+    <span class="k">for</span> <span class="n">sig</span> <span class="ow">in</span> <span class="p">(</span><span class="n">signal</span><span class="o">.</span><span class="n">SIGINT</span><span class="p">,</span> <span class="n">signal</span><span class="o">.</span><span class="n">SIGTERM</span><span class="p">):</span>  <span class="c1"># Unix only</span>
+        <span class="n">loop</span><span class="o">.</span><span class="n">add_signal_handler</span><span class="p">(</span><span class="n">sig</span><span class="p">,</span> <span class="n">rt</span><span class="o">.</span><span class="n">stop</span><span class="o">.</span><span class="n">set</span><span class="p">)</span>
+    <span class="k">await</span> <span class="n">rt</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="s2">"guide-rt"</span><span class="p">)</span>
+
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">shout</span><span class="p">(</span><span class="n">msg</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bytes</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">msg</span><span class="o">.</span><span class="n">data</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="n">BadRequest</span><span class="p">(</span><span class="s2">"empty input"</span><span class="p">)</span>
+        <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.2</span><span class="p">)</span>
+        <span class="k">return</span> <span class="p">(</span><span class="k">await</span> <span class="n">rt</span><span class="o">.</span><span class="n">nc</span><span class="o">.</span><span class="n">request</span><span class="p">(</span><span class="s2">"guide.rt.upper"</span><span class="p">,</span> <span class="n">msg</span><span class="o">.</span><span class="n">data</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mi">2</span><span class="p">))</span><span class="o">.</span><span class="n">data</span>
+
+    <span class="k">await</span> <span class="n">rt</span><span class="o">.</span><span class="n">serve</span><span class="p">(</span><span class="s2">"guide.rt.shout"</span><span class="p">,</span> <span class="s2">"shouters"</span><span class="p">,</span> <span class="n">shout</span><span class="p">,</span> <span class="n">concurrency</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+
+    <span class="c1"># --- demo driver; a real service only does: await rt.stop.wait() ---</span>
+    <span class="n">peer</span> <span class="o">=</span> <span class="k">await</span> <span class="n">nats</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="n">URL</span><span class="p">)</span>
+
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">upper</span><span class="p">(</span><span class="n">msg</span><span class="p">):</span>
+        <span class="k">await</span> <span class="n">msg</span><span class="o">.</span><span class="n">respond</span><span class="p">(</span><span class="n">msg</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">upper</span><span class="p">())</span>
+
+    <span class="k">await</span> <span class="n">peer</span><span class="o">.</span><span class="n">subscribe</span><span class="p">(</span><span class="s2">"guide.rt.upper"</span><span class="p">,</span> <span class="n">cb</span><span class="o">=</span><span class="n">upper</span><span class="p">)</span>
+    <span class="k">await</span> <span class="n">peer</span><span class="o">.</span><span class="n">flush</span><span class="p">()</span>
+    <span class="n">bad</span> <span class="o">=</span> <span class="k">await</span> <span class="n">peer</span><span class="o">.</span><span class="n">request</span><span class="p">(</span><span class="s2">"guide.rt.shout"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">""</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+    <span class="k">assert</span> <span class="n">bad</span><span class="o">.</span><span class="n">headers</span><span class="p">[</span><span class="s2">"Error-Code"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"400"</span>
+    <span class="n">calls</span> <span class="o">=</span> <span class="p">[</span><span class="n">asyncio</span><span class="o">.</span><span class="n">create_task</span><span class="p">(</span><span class="n">peer</span><span class="o">.</span><span class="n">request</span><span class="p">(</span><span class="s2">"guide.rt.shout"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"hi"</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mi">5</span><span class="p">))</span> <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">5</span><span class="p">)]</span>
+    <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.1</span><span class="p">)</span>
+    <span class="n">os</span><span class="o">.</span><span class="n">kill</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">getpid</span><span class="p">(),</span> <span class="n">signal</span><span class="o">.</span><span class="n">SIGTERM</span><span class="p">)</span>  <span class="c1"># shut down with work running and queued</span>
+    <span class="c1"># --- end demo driver ---</span>
+
+    <span class="k">await</span> <span class="n">rt</span><span class="o">.</span><span class="n">stop</span><span class="o">.</span><span class="n">wait</span><span class="p">()</span>
+    <span class="k">await</span> <span class="n">rt</span><span class="o">.</span><span class="n">shutdown</span><span class="p">()</span>  <span class="c1"># the lines below are demo checks, except the exit code</span>
+    <span class="n">replies</span> <span class="o">=</span> <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="o">*</span><span class="n">calls</span><span class="p">)</span>
+    <span class="k">assert</span> <span class="p">[</span><span class="n">r</span><span class="o">.</span><span class="n">data</span> <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">replies</span><span class="p">]</span> <span class="o">==</span> <span class="p">[</span><span class="sa">b</span><span class="s2">"HI"</span><span class="p">]</span> <span class="o">*</span> <span class="mi">5</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">"all in-flight requests answered"</span><span class="p">)</span>
+    <span class="k">await</span> <span class="n">peer</span><span class="o">.</span><span class="n">drain</span><span class="p">()</span>
+    <span class="k">if</span> <span class="n">rt</span><span class="o">.</span><span class="n">lost</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">SystemExit</span><span class="p">(</span><span class="s2">"nats connection closed unexpectedly"</span><span class="p">)</span>  <span class="c1"># exit code 1</span>
+
+
+<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">"__main__"</span><span class="p">:</span>
+    <span class="n">logging</span><span class="o">.</span><span class="n">basicConfig</span><span class="p">(</span><span class="n">level</span><span class="o">=</span><span class="n">logging</span><span class="o">.</span><span class="n">INFO</span><span class="p">)</span>
+    <span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span></code></pre></figure>
+<h2 id="anti-patterns">Anti-patterns</h2>
+<table>
+<thead>
+<tr>
+<th>MUST NOT</th>
+<th>Instead</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Connect per message or request</td>
+<td>one shared connection</td>
+</tr>
+<tr>
+<td>Core publish for orders, payments, jobs (silent loss)</td>
+<td>JetStream</td>
+</tr>
+<tr>
+<td>Assume a returned <code>publish</code> means delivered or permitted (violations only reach <code>error_cb</code>)</td>
+<td>flush, request-reply or PubAck</td>
+</tr>
+<tr>
+<td>Treat a timeout as &quot;not executed&quot;</td>
+<td>idempotency key</td>
+</tr>
+<tr>
+<td>Gather without a deadline</td>
+<td>bounded gather</td>
+</tr>
+<tr>
+<td>Spawn unbounded tasks per message</td>
+<td>semaphore</td>
+</tr>
+<tr>
+<td><code>nc.close()</code> for normal shutdown (drops queued messages)</td>
+<td>ordered drain</td>
+</tr>
+<tr>
+<td>Subscribe to <code>&gt;</code> in application code (floods the client, masks no-responders)</td>
+<td>narrow subjects</td>
+</tr>
+</tbody>
+</table>
+<h2 id="sources">Sources</h2>
+<ul>
+<li>https://docs.nats.io/concepts/subjects.md</li>
+<li>https://docs.nats.io/concepts/queue-groups.md</li>
+<li>https://docs.nats.io/concepts/request-reply.md</li>
+<li>https://docs.nats.io/learn/core-nats/headers.md</li>
+<li>https://docs.nats.io/learn/core-nats/scatter-gather</li>
+<li>https://docs.nats.io/learn/resilient-clients/slow-consumers</li>
+<li>https://docs.nats.io/learn/resilient-clients/drain-and-shutdown</li>
+<li>https://synadia.com/blog/designing-nats-subject-hierarchies</li>
+<li>https://github.com/nats-io/nats.py (<code>aio/client.py</code>, <code>aio/subscription.py</code>, <code>aio/msg.py</code>, read in the installed 2.17.0 package)</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in nats/.</footer>
+</body>
+</html>

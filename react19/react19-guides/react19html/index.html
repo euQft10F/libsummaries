@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>React 19.3 guide (client-rendered Vite + TypeScript)</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html" aria-current="page">Index</a><a href="components-state-effects.html">Components & Effects</a><a href="async-data-and-forms.html">Async & Forms</a><a href="newer-apis.html">Newer APIs</a><a href="react-compiler.html">Compiler</a><a href="tooling-setup.html">Tooling</a><a href="react-doctor.html">react-doctor</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="react-19-3-guide-client-rendered-vite-typescript">React 19.3 guide (client-rendered Vite + TypeScript)</h1>
+<p>Read this file, then <strong>only</strong> the file(s) your task needs. Versions checked 2026-12-05.</p>
+<h2 id="target-versions">Target versions</h2>
+<table>
+<thead>
+<tr>
+<th>Package</th>
+<th>Version</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>react</code>, <code>react-dom</code></td>
+<td>19.3.1</td>
+</tr>
+<tr>
+<td><code>@types/react</code> / <code>@types/react-dom</code></td>
+<td>19.3.3 / 19.3.0</td>
+</tr>
+<tr>
+<td><code>vite</code> / <code>@vitejs/plugin-react</code></td>
+<td>8.x / 6.3.x</td>
+</tr>
+<tr>
+<td><code>babel-plugin-react-compiler</code> / <code>eslint-plugin-react-hooks</code></td>
+<td>1.0.0 / 7.1.1</td>
+</tr>
+<tr>
+<td>TypeScript</td>
+<td>7.0 for <code>tsc</code>; 6.0 API for typescript-eslint (see tooling)</td>
+</tr>
+</tbody>
+</table>
+<p>Check <code>package.json</code> and <code>vite.config.ts</code> first. If the project differs, follow the project and say so; do not upgrade unasked.</p>
+<h2 id="always">Always</h2>
+<ol>
+<li>Derive values during render. Never copy props or state into state with an Effect.</li>
+<li>Keep render pure: no mutation of props/state, no <code>ref.current</code> reads or writes (lazy init excepted), no <code>Date.now()</code>/<code>Math.random()</code>.</li>
+<li>Effects only synchronize with external systems: complete deps, cleanup, no lint suppression. Event logic goes in handlers.</li>
+<li>Check whether React Compiler is on. If on, do not add <code>useMemo</code>/<code>useCallback</code>/<code>memo</code> by default, and do not strip existing ones.</li>
+<li>React 19 idioms: <code>ref</code> is a prop (no new <code>forwardRef</code>), <code>&lt;Ctx value&gt;</code> (not <code>.Provider</code>), <code>useRef</code> takes an argument.</li>
+<li>Async mutations are Actions (transition, form <code>action</code>) with explicit error handling.</li>
+<li>Never pass <code>use()</code> a Promise created during render.</li>
+<li>Strict types: no <code>any</code>. <code>FormEvent</code>, <code>MutableRefObject</code>, <code>ElementRef</code> are deprecated.</li>
+<li>This app has no server: no Server Components, Server Functions, <code>cache</code>, or <code>react-dom/server</code> APIs. No canary/experimental builds or props.</li>
+<li>Before finishing, run type-check, lint, tests and build.</li>
+</ol>
+<h2 id="task-file">Task -&gt; file</h2>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Read</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Components, props, refs, context, state, Effects, external stores</td>
+<td><a href="components-state-effects.html">components-state-effects.md</a></td>
+</tr>
+<tr>
+<td>Data loading, Suspense, errors, forms, mutations, optimistic UI</td>
+<td><a href="async-data-and-forms.html">async-data-and-forms.md</a></td>
+</tr>
+<tr>
+<td>Animation, <code>ViewTransition</code>, Fragment refs, <code>Activity</code>, <code>&lt;title&gt;</code>, <code>browser()</code></td>
+<td><a href="newer-apis.html">newer-apis.md</a></td>
+</tr>
+<tr>
+<td>Memoization, performance, compiler directives or skips</td>
+<td><a href="react-compiler.html">react-compiler.md</a></td>
+</tr>
+<tr>
+<td>New project, Vite/TS/ESLint config, upgrade, entry point</td>
+<td><a href="tooling-setup.html">tooling-setup.md</a></td>
+</tr>
+<tr>
+<td>Auditing code, running or interpreting react-doctor</td>
+<td><a href="react-doctor.html">react-doctor.md</a></td>
+</tr>
+</tbody>
+</table>
+</main>
+<footer>Generated from the Markdown sources in react19/.</footer>
+</body>
+</html>

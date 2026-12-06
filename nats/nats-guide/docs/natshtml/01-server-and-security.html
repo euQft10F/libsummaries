@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NATS server and security</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="01-server-and-security.html" aria-current="page">01 Server &amp; Security</a><a href="02-core-nats.html">02 Core NATS</a><a href="03-python-client.html">03 Python</a><a href="04-jetstream-concepts.html">04 JS Concepts</a><a href="05-jetstream-streams-and-publishing.html">05 Streams</a><a href="06-jetstream-consumers.html">06 Consumers</a><a href="07-jetstream-patterns.html">07 Patterns</a><a href="08-kv-objectstore-services.html">08 KV &amp; Services</a><a href="09-typescript.html">09 TypeScript</a><a href="10-testing-and-operations.html">10 Testing &amp; Ops</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="nats-server-and-security">NATS server and security</h1>
+<p>Checked 2026-12-05 against nats-server 2.15.3, nats-py 2.17.0, @nats-io/* 3.5.0. Siblings: <a href="index.html">INDEX</a>, <a href="04-jetstream-concepts.html">JetStream concepts</a>, <a href="03-python-client.html">Python client</a>, <a href="09-typescript.html">TypeScript</a>, <a href="10-testing-and-operations.html">testing and operations</a>.</p>
+<h2 id="rules">Rules</h2>
+<ul>
+<li>MUST run 2.15.3 (or maintained 2.14.10). MUST NOT go below 2.14.3 / 2.12.12: advisories 2026-24 (<code>no_auth_user</code> bypass) and 2026-28 (remote crash) are fixed there. 2.11 is end of life.</li>
+<li>MUST pin exact versions and image tags. MUST NOT use <code>nats:latest</code> or a release candidate.</li>
+<li>MUST run <code>nats-server -c server.conf -t</code> in CI. Unknown keys and missing env vars are errors.</li>
+<li>MUST keep the monitoring port private: it has no auth.</li>
+<li>MUST give each service its own user with explicit publish AND subscribe permissions.</li>
+<li>MUST set <code>store_dir</code> on persistent storage and set explicit JetStream limits (the default <code>store_dir</code> is in the system temp directory).</li>
+<li>MUST NOT expose the cluster port 6222 publicly or keep a default route password.</li>
+<li>MUST NOT provision streams, consumers or buckets from service credentials. Use an admin job.</li>
+</ul>
+<h2 id="versions">Versions</h2>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Version</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Server stable / previous line</td>
+<td>2.15.3 / 2.14.10 (2.13 was never released)</td>
+</tr>
+<tr>
+<td>Images</td>
+<td><code>nats:2.15.3</code>, <code>nats:2.15.3-alpine</code>, <code>nats:2.15.3-scratch</code></td>
+</tr>
+<tr>
+<td>Helm chart <code>nats/nats</code></td>
+<td>2.15.3</td>
+</tr>
+<tr>
+<td>nats-py</td>
+<td>2.17.0</td>
+</tr>
+<tr>
+<td><code>@nats-io/*</code></td>
+<td>3.5.0, Node &gt;= 22</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Security fix (advisory numbers are 2026-NN)</th>
+<th>Fixed in</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>16, 17, 18: route auth and subscribe/queue authz bypass</td>
+<td>2.14.0, 2.12.7, 2.11.16</td>
+</tr>
+<tr>
+<td>19: leafnode INFO crash</td>
+<td>2.12.8, 2.11.17 (2.14 status unverified)</td>
+</tr>
+<tr>
+<td>22: MQTT protocol injection</td>
+<td>2.14.1, 2.12.9</td>
+</tr>
+<tr>
+<td>23: JWT issuer crash</td>
+<td>2.14.2, 2.12.10</td>
+</tr>
+<tr>
+<td>24, 28: <code>no_auth_user</code> bypass, monitoring crash</td>
+<td>2.14.3, 2.12.12</td>
+</tr>
+</tbody>
+</table>
+<p>Advisories 20, 21 and 25-27 were not checked. Later releases carry security-relevant fixes with no advisory (2.15.1/2.14.8: auth callout <code>auth_users</code> bypass, deny filters; 2.15.2: auth callout connection types, leafnode <code>$MQTT.&gt;</code> permissions). Stay on the newest patch.</p>
+<h2 id="install">Install</h2>
+<figure class="code"><figcaption>Shell</figcaption><pre class="hl"><code><span class="nv">V</span><span class="o">=</span><span class="m">2</span>.15.3
+<span class="nv">B</span><span class="o">=</span>https://github.com/nats-io/nats-server/releases/download/v<span class="nv">$V</span>
+curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="nv">$B</span>/nats-server-v<span class="nv">$V</span>-linux-amd64.tar.gz
+curl<span class="w"> </span>-fsSL<span class="w">  </span><span class="nv">$B</span>/SHA256SUMS<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span><span class="s1">'linux-amd64.tar.gz'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>sha256sum<span class="w"> </span>-c<span class="w"> </span>-
+tar<span class="w"> </span>-xzf<span class="w"> </span>nats-server-v<span class="nv">$V</span>-linux-amd64.tar.gz
+sudo<span class="w"> </span>install<span class="w"> </span>nats-server-v<span class="nv">$V</span>-linux-amd64/nats-server<span class="w"> </span>/usr/local/bin/
+
+nats-server<span class="w"> </span>-js<span class="w"> </span>-m<span class="w"> </span><span class="m">8222</span><span class="w"> </span>-sd<span class="w"> </span>./nats-data<span class="w">     </span><span class="c1"># local development only</span></code></pre></figure>
+<ul>
+<li>Dev/CI without a system install: PyPI <code>nats-server-bin==2.15.3</code> ships the binary (third-party packager). PyPI <code>nats-server</code> is an empty placeholder: do not use it.</li>
+<li>Kubernetes (from the chart README, not installed here): <code>helm repo add nats https://nats-io.github.io/k8s/helm/charts/</code>, then <code>helm upgrade --install nats nats/nats -f values.yaml</code> with <code>config.cluster.enabled: true</code>, <code>config.cluster.replicas: 3</code>, <code>config.jetstream.enabled: true</code>, <code>config.jetstream.fileStore.pvc.size: 10Gi</code>.</li>
+</ul>
+<h2 id="production-config-single-node">Production config (single node)</h2>
+<figure class="code long"><figcaption>NATS config</figcaption><pre class="hl"><code><span class="c1"># file: server.conf</span>
+<span class="nt">server_name</span><span class="p">:</span><span class="w"> </span>n1
+<span class="nt">listen</span><span class="p">:</span><span class="w"> </span><span class="m">0.0.0.0:4222</span>
+<span class="nt">http</span><span class="p">:</span><span class="w"> </span><span class="m">127.0.0.1:8222</span><span class="w">            </span><span class="c1"># monitoring has no auth: keep it private</span>
+<span class="nt">max_payload</span><span class="p">:</span><span class="w"> </span><span class="m">1MB</span>
+<span class="nt">max_connections</span><span class="p">:</span><span class="w"> </span><span class="m">1000</span>
+<span class="nt">write_deadline</span><span class="p">:</span><span class="w"> </span><span class="s2">"10s"</span>
+<span class="nt">lame_duck_grace_period</span><span class="p">:</span><span class="w"> </span><span class="s2">"10s"</span>
+<span class="nt">lame_duck_duration</span><span class="p">:</span><span class="w"> </span><span class="s2">"30s"</span>
+
+<span class="nt">jetstream</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nt">store_dir</span><span class="p">:</span><span class="w"> </span><span class="s2">"/data/js"</span>
+<span class="w">  </span><span class="nt">max_memory_store</span><span class="p">:</span><span class="w"> </span><span class="m">256MB</span>
+<span class="w">  </span><span class="nt">max_file_store</span><span class="p">:</span><span class="w"> </span><span class="m">2GB</span>
+<span class="p">}</span>
+
+<span class="nt">tls</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nt">cert_file</span><span class="p">:</span><span class="w"> </span><span class="s2">"/etc/nats/tls/server.pem"</span>
+<span class="w">  </span><span class="nt">key_file</span><span class="p">:</span><span class="w"> </span><span class="s2">"/etc/nats/tls/server.key"</span>
+<span class="w">  </span><span class="nt">ca_file</span><span class="p">:</span><span class="w"> </span><span class="s2">"/etc/nats/tls/ca.pem"</span>
+<span class="w">  </span><span class="nt">timeout</span><span class="p">:</span><span class="w"> </span><span class="m">2</span>
+<span class="w">  </span><span class="c1"># verify: true                # require client certificates (mTLS)</span>
+<span class="p">}</span>
+
+<span class="nt">websocket</span><span class="w"> </span><span class="p">{</span><span class="w">                     </span><span class="c1"># delete this block if no browser or WS client needs it</span>
+<span class="w">  </span><span class="nt">listen</span><span class="p">:</span><span class="w"> </span><span class="m">0.0.0.0:8443</span>
+<span class="w">  </span><span class="nt">tls</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">cert_file</span><span class="p">:</span><span class="w"> </span><span class="s2">"/etc/nats/tls/server.pem"</span>
+<span class="w">    </span><span class="nt">key_file</span><span class="p">:</span><span class="w"> </span><span class="s2">"/etc/nats/tls/server.key"</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="nt">same_origin</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span>
+<span class="w">  </span><span class="nt">allowed_origins</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"https://app.example.com"</span><span class="p">]</span>
+<span class="w">  </span><span class="nt">compression</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span>
+<span class="p">}</span>
+
+<span class="nt">accounts</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nt">SYS</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">users</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">user</span><span class="p">:</span><span class="w"> </span>sys<span class="p">,</span><span class="w"> </span><span class="nt">password</span><span class="p">:</span><span class="w"> </span><span class="nv">$SYS_PASSWORD</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="nt">APP</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">jetstream</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">max_memory</span><span class="p">:</span><span class="w"> </span><span class="m">128MB</span><span class="p">,</span><span class="w"> </span><span class="nt">max_file</span><span class="p">:</span><span class="w"> </span><span class="m">1GB</span><span class="p">,</span><span class="w"> </span><span class="nt">max_streams</span><span class="p">:</span><span class="w"> </span><span class="m">10</span><span class="p">,</span><span class="w"> </span><span class="nt">max_consumers</span><span class="p">:</span><span class="w"> </span><span class="m">100</span><span class="w"> </span><span class="p">}</span>
+<span class="w">    </span><span class="nt">users</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">      </span><span class="c1"># provisioning only (CI / migration job): full access inside APP</span>
+<span class="w">      </span><span class="p">{</span><span class="w"> </span><span class="nt">user</span><span class="p">:</span><span class="w"> </span>admin<span class="p">,</span><span class="w"> </span><span class="nt">password</span><span class="p">:</span><span class="w"> </span><span class="nv">$ADMIN_PASSWORD</span><span class="w"> </span><span class="p">}</span>
+
+<span class="w">      </span><span class="p">{</span><span class="w"> </span><span class="nt">user</span><span class="p">:</span><span class="w"> </span>orders_pub<span class="p">,</span><span class="w"> </span><span class="nt">password</span><span class="p">:</span><span class="w"> </span><span class="nv">$PUB_PASSWORD</span><span class="p">,</span><span class="w"> </span><span class="nt">permissions</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">          </span><span class="nt">publish</span><span class="p">:</span><span class="w">   </span><span class="p">{</span><span class="w"> </span><span class="nt">allow</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"orders.*.created"</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="w">          </span><span class="nt">subscribe</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">allow</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"_INBOX_orders_pub.&gt;"</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="w">      </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+
+<span class="w">      </span><span class="p">{</span><span class="w"> </span><span class="nt">user</span><span class="p">:</span><span class="w"> </span>orders_worker<span class="p">,</span><span class="w"> </span><span class="nt">password</span><span class="p">:</span><span class="w"> </span><span class="nv">$WORKER_PASSWORD</span><span class="p">,</span><span class="w"> </span><span class="nt">permissions</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">          </span><span class="nt">publish</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">allow</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">            </span><span class="s2">"$JS.API.CONSUMER.INFO.ORDERS.workers"</span>
+<span class="w">            </span><span class="s2">"$JS.API.CONSUMER.MSG.NEXT.ORDERS.workers"</span>
+<span class="w">            </span><span class="s2">"$JS.ACK.ORDERS.workers.&gt;"</span>
+<span class="w">            </span><span class="s2">"$JS.ACK.*.*.ORDERS.workers.&gt;"</span>
+<span class="w">          </span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="w">          </span><span class="nt">subscribe</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">allow</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"_INBOX_orders_worker.&gt;"</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="w">      </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+
+<span class="w">      </span><span class="p">{</span><span class="w"> </span><span class="nt">user</span><span class="p">:</span><span class="w"> </span>price_svc<span class="p">,</span><span class="w"> </span><span class="nt">password</span><span class="p">:</span><span class="w"> </span><span class="nv">$SVC_PASSWORD</span><span class="p">,</span><span class="w"> </span><span class="nt">permissions</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">          </span><span class="nt">subscribe</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">allow</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"price.get.*"</span><span class="p">,</span><span class="w"> </span><span class="s2">"$SRV.&gt;"</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="w">          </span><span class="nt">publish</span><span class="p">:</span><span class="w">   </span><span class="p">{</span><span class="w"> </span><span class="nt">deny</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"&gt;"</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="w">          </span><span class="nt">allow_responses</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">max</span><span class="p">:</span><span class="w"> </span><span class="m">1</span><span class="p">,</span><span class="w"> </span><span class="nt">expires</span><span class="p">:</span><span class="w"> </span><span class="s2">"1m"</span><span class="w"> </span><span class="p">}</span>
+<span class="w">      </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+
+<span class="w">      </span><span class="p">{</span><span class="w"> </span><span class="nt">user</span><span class="p">:</span><span class="w"> </span>price_client<span class="p">,</span><span class="w"> </span><span class="nt">password</span><span class="p">:</span><span class="w"> </span><span class="nv">$CLIENT_PASSWORD</span><span class="p">,</span><span class="w"> </span><span class="nt">permissions</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">          </span><span class="nt">publish</span><span class="p">:</span><span class="w">   </span><span class="p">{</span><span class="w"> </span><span class="nt">allow</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"price.get.*"</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="w">          </span><span class="nt">subscribe</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">allow</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"_INBOX_price_client.&gt;"</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="w">      </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+
+<span class="w">      </span><span class="p">{</span><span class="w"> </span><span class="nt">user</span><span class="p">:</span><span class="w"> </span>cfg_reader<span class="p">,</span><span class="w"> </span><span class="nt">password</span><span class="p">:</span><span class="w"> </span><span class="nv">$KV_PASSWORD</span><span class="p">,</span><span class="w"> </span><span class="nt">permissions</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">          </span><span class="nt">publish</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">allow</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">            </span><span class="s2">"$JS.API.STREAM.INFO.KV_cfg"</span>
+<span class="w">            </span><span class="s2">"$JS.API.DIRECT.GET.KV_cfg.&gt;"</span>
+<span class="w">            </span><span class="s2">"$JS.API.STREAM.MSG.GET.KV_cfg"</span>
+<span class="w">            </span><span class="s2">"$JS.API.CONSUMER.CREATE.KV_cfg"</span>
+<span class="w">            </span><span class="s2">"$JS.API.CONSUMER.CREATE.KV_cfg.&gt;"</span>
+<span class="w">            </span><span class="s2">"$JS.API.CONSUMER.INFO.KV_cfg.*"</span>
+<span class="w">            </span><span class="s2">"$JS.API.CONSUMER.DELETE.KV_cfg.&gt;"</span>
+<span class="w">            </span><span class="s2">"$JS.FC.&gt;"</span>
+<span class="w">          </span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="w">          </span><span class="nt">subscribe</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">allow</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"_INBOX_cfg_reader.&gt;"</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="w">      </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+<span class="w">    </span><span class="p">]</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+<span class="nt">system_account</span><span class="p">:</span><span class="w"> </span>SYS</code></pre></figure>
+<p>Config facts:</p>
+<ul>
+<li><code>$VAR</code> expands only when it is a whole value. <code>nats-route://route:$PW@host</code> is NOT expanded; <code>-t</code> still passes and auth fails at runtime. Put the whole URL in the variable.</li>
+<li>Plaintext passwords log a warning. Prefer NKeys (below) or bcrypt hashes (generation tooling not verified here). Inject secrets from a secret manager, never commit them.</li>
+<li>Once <code>accounts</code> exist, every account that uses JetStream needs its own <code>jetstream</code> setting, else <code>err_code=10039</code>. Exceeding <code>max_streams</code> gives <code>err_code=10027</code>.</li>
+<li><code>websocket</code> without <code>tls</code> needs <code>no_tls: true</code>.</li>
+</ul>
+<h2 id="jetstream-limits">JetStream limits</h2>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Keys</th>
+<th>Note</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Server</td>
+<td><code>max_memory_store</code>, <code>max_file_store</code></td>
+<td>Defaults: 75% of memory; file store up to 1 TB. Pin to the real volume</td>
+</tr>
+<tr>
+<td>Account</td>
+<td><code>max_memory</code>, <code>max_file</code>, <code>max_streams</code>, <code>max_consumers</code> (also <code>max_ack_pending</code>, <code>max_bytes_required</code>)</td>
+<td></td>
+</tr>
+<tr>
+<td>Stream</td>
+<td><code>max_bytes</code>, <code>max_age</code>, <code>max_msgs</code>, <code>discard</code>, <code>max_consumers</code></td>
+<td>MUST set <code>max_bytes</code> or <code>max_age</code></td>
+</tr>
+<tr>
+<td>Server default</td>
+<td><code>jetstream { limits { default_max_consumers: 1000 } }</code></td>
+<td>2.15: 1000 consumers per stream by default (observed on 2.15.3: the next one fails with 10026; a stream's own <code>max_consumers</code> raises it), KV watchers count. <code>-1</code> = unlimited</td>
+</tr>
+<tr>
+<td>Server</td>
+<td><code>jetstream { sync_interval: 2m }</code> (default)</td>
+<td>File data is force-synced every 2 min; <code>always</code> syncs every write (slower)</td>
+</tr>
+</tbody>
+</table>
+<p>For data that must survive a node or power loss use 3 nodes and replicas 3 (stream design: <a href="05-jetstream-streams-and-publishing.html">05</a>).</p>
+<h2 id="accounts-users-least-privilege">Accounts, users, least privilege</h2>
+<p>Accounts are isolated subject spaces. One account per application or tenant; <code>system_account</code> only for monitoring/admin.</p>
+<p>Permission traps:</p>
+<ul>
+<li><code>publish: []</code> or <code>publish: {allow: []}</code> <strong>allows everything</strong>. Deny all with <code>{ deny: [&quot;&gt;&quot;] }</code>.</li>
+<li>A user <code>permissions</code> block replaces <code>default_permissions</code> entirely. Setting only <code>subscribe</code> leaves publish unrestricted.</li>
+<li>Responders need <code>allow_responses</code>. With <code>{max: 1}</code> and two overlapping subscriptions on one connection receiving the same request, both replies are denied.</li>
+<li>Every client MUST set an inbox prefix matching its subscribe permission: Python <code>inbox_prefix=</code>, TypeScript <code>inboxPrefix</code>. Do not grant <code>_INBOX.&gt;</code> to everyone: any holder could read others' replies.</li>
+<li>Python never raises from <code>publish</code>/<code>subscribe</code> on denial (only <code>error_cb</code>), and a denied request is a plain timeout. TypeScript rejects a denied request at once.</li>
+<li><code>allow_direct</code> differs by client: nats-py <code>create_key_value</code> defaults to <code>False</code> (reads use <code>STREAM.MSG.GET</code>), JS-created buckets use <code>DIRECT.GET</code>. Allow both.</li>
+<li>Keep both <code>$JS.ACK</code> patterns: the second is the v2 subject format that becomes default in 2.16.</li>
+<li>The <code>orders_worker</code> user can only consume. A worker that publishes results or dead letters also needs publish permission on those subjects, and an advisory forwarder (<a href="07-jetstream-patterns.html">07</a>, pattern 2) needs its own consumer permissions plus the stream message get and delete API subjects (not tested here).</li>
+</ul>
+<p>Test permissions in CI by connecting as each role. Provision with the admin user (also runs against a local <code>nats-server -js</code>):</p>
+<figure class="code long"><figcaption>Python</figcaption><pre class="hl"><code><span class="c1"># file: provision_security.py</span>
+<span class="sd">"""Provision what the permissions above refer to. Run from CI/deploy as admin."""</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">ssl</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">nats</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js.api</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConsumerConfig</span><span class="p">,</span> <span class="n">KeyValueConfig</span><span class="p">,</span> <span class="n">StreamConfig</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="n">opts</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"name"</span><span class="p">:</span> <span class="s2">"provision"</span><span class="p">,</span> <span class="s2">"connect_timeout"</span><span class="p">:</span> <span class="mi">2</span><span class="p">}</span>
+    <span class="k">if</span> <span class="n">user</span> <span class="o">:=</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"NATS_USER"</span><span class="p">):</span>
+        <span class="n">opts</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">user</span><span class="o">=</span><span class="n">user</span><span class="p">,</span> <span class="n">password</span><span class="o">=</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"NATS_PASSWORD"</span><span class="p">])</span>
+    <span class="k">if</span> <span class="n">ca</span> <span class="o">:=</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"NATS_CA"</span><span class="p">):</span>
+        <span class="n">opts</span><span class="p">[</span><span class="s2">"tls"</span><span class="p">]</span> <span class="o">=</span> <span class="n">ssl</span><span class="o">.</span><span class="n">create_default_context</span><span class="p">(</span><span class="n">cafile</span><span class="o">=</span><span class="n">ca</span><span class="p">)</span>
+    <span class="n">url</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"NATS_URL"</span><span class="p">,</span> <span class="s2">"nats://localhost:4222"</span><span class="p">)</span>
+    <span class="n">nc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">wait_for</span><span class="p">(</span><span class="n">nats</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="n">url</span><span class="p">,</span> <span class="o">**</span><span class="n">opts</span><span class="p">),</span> <span class="mi">10</span><span class="p">)</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">js</span> <span class="o">=</span> <span class="n">nc</span><span class="o">.</span><span class="n">jetstream</span><span class="p">()</span>
+        <span class="n">replicas</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"REPLICAS"</span><span class="p">,</span> <span class="s2">"1"</span><span class="p">))</span>
+        <span class="c1"># add_stream is a no-op for an identical config; use update_stream to change one</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_stream</span><span class="p">(</span><span class="n">StreamConfig</span><span class="p">(</span>
+            <span class="n">name</span><span class="o">=</span><span class="s2">"ORDERS"</span><span class="p">,</span> <span class="n">subjects</span><span class="o">=</span><span class="p">[</span><span class="s2">"orders.&gt;"</span><span class="p">],</span> <span class="n">num_replicas</span><span class="o">=</span><span class="n">replicas</span><span class="p">,</span>
+            <span class="n">max_bytes</span><span class="o">=</span><span class="mi">256</span> <span class="o">*</span> <span class="mi">1024</span> <span class="o">*</span> <span class="mi">1024</span><span class="p">,</span> <span class="n">max_age</span><span class="o">=</span><span class="mi">7</span> <span class="o">*</span> <span class="mi">24</span> <span class="o">*</span> <span class="mi">3600</span><span class="p">,</span> <span class="n">duplicate_window</span><span class="o">=</span><span class="mi">120</span><span class="p">))</span>  <span class="c1"># seconds</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_consumer</span><span class="p">(</span><span class="s2">"ORDERS"</span><span class="p">,</span> <span class="n">ConsumerConfig</span><span class="p">(</span>
+            <span class="n">durable_name</span><span class="o">=</span><span class="s2">"workers"</span><span class="p">,</span> <span class="n">ack_wait</span><span class="o">=</span><span class="mi">30</span><span class="p">,</span> <span class="n">max_deliver</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span> <span class="n">max_ack_pending</span><span class="o">=</span><span class="mi">1000</span><span class="p">))</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">create_key_value</span><span class="p">(</span><span class="n">KeyValueConfig</span><span class="p">(</span>
+            <span class="n">bucket</span><span class="o">=</span><span class="s2">"cfg"</span><span class="p">,</span> <span class="n">history</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span> <span class="n">max_bytes</span><span class="o">=</span><span class="mi">16</span> <span class="o">*</span> <span class="mi">1024</span> <span class="o">*</span> <span class="mi">1024</span><span class="p">,</span> <span class="n">replicas</span><span class="o">=</span><span class="n">replicas</span><span class="p">))</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s2">"provisioned ORDERS, ORDERS/workers, KV cfg"</span><span class="p">)</span>
+    <span class="k">finally</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">nc</span><span class="o">.</span><span class="n">drain</span><span class="p">()</span>
+
+
+<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">"__main__"</span><span class="p">:</span>
+    <span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span></code></pre></figure>
+<p>Service connection under these permissions (fragment):</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="n">nc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">wait_for</span><span class="p">(</span><span class="n">nats</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span>
+    <span class="s2">"tls://nats.internal:4222"</span><span class="p">,</span> <span class="n">tls</span><span class="o">=</span><span class="n">ssl</span><span class="o">.</span><span class="n">create_default_context</span><span class="p">(</span><span class="n">cafile</span><span class="o">=</span><span class="s2">"ca.pem"</span><span class="p">),</span>
+    <span class="n">user</span><span class="o">=</span><span class="s2">"orders_worker"</span><span class="p">,</span> <span class="n">password</span><span class="o">=</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"WORKER_PASSWORD"</span><span class="p">],</span>
+    <span class="n">inbox_prefix</span><span class="o">=</span><span class="s2">"_INBOX_orders_worker"</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="s2">"orders-worker"</span><span class="p">,</span>
+    <span class="n">max_reconnect_attempts</span><span class="o">=-</span><span class="mi">1</span><span class="p">,</span> <span class="n">error_cb</span><span class="o">=</span><span class="n">on_error</span><span class="p">),</span> <span class="mi">15</span><span class="p">)</span>   <span class="c1"># full recipe: 03</span>
+<span class="n">sub</span> <span class="o">=</span> <span class="k">await</span> <span class="n">nc</span><span class="o">.</span><span class="n">jetstream</span><span class="p">()</span><span class="o">.</span><span class="n">pull_subscribe_bind</span><span class="p">(</span><span class="n">consumer</span><span class="o">=</span><span class="s2">"workers"</span><span class="p">,</span> <span class="n">stream</span><span class="o">=</span><span class="s2">"ORDERS"</span><span class="p">)</span></code></pre></figure>
+<h2 id="tls">TLS</h2>
+<p>Development CA. Python 3.13 rejects a CA without <code>keyUsage</code>. Use your real PKI in production.</p>
+<figure class="code"><figcaption>Shell</figcaption><pre class="hl"><code>openssl<span class="w"> </span>req<span class="w"> </span>-x509<span class="w"> </span>-newkey<span class="w"> </span>rsa:2048<span class="w"> </span>-nodes<span class="w"> </span>-days<span class="w"> </span><span class="m">365</span><span class="w"> </span>-keyout<span class="w"> </span>ca.key<span class="w"> </span>-out<span class="w"> </span>ca.pem<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-subj<span class="w"> </span><span class="s2">"/CN=dev-ca"</span><span class="w"> </span>-addext<span class="w"> </span><span class="s2">"keyUsage=critical,keyCertSign,cRLSign"</span>
+<span class="c1"># server certificate: SAN must contain every name or IP clients use</span>
+openssl<span class="w"> </span>req<span class="w"> </span>-newkey<span class="w"> </span>rsa:2048<span class="w"> </span>-nodes<span class="w"> </span>-keyout<span class="w"> </span>server.key<span class="w"> </span>-out<span class="w"> </span>server.csr<span class="w"> </span>-subj<span class="w"> </span><span class="s2">"/CN=localhost"</span>
+<span class="nb">printf</span><span class="w"> </span><span class="s1">'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n'</span><span class="w"> </span>&gt;<span class="w"> </span>server.ext
+openssl<span class="w"> </span>x509<span class="w"> </span>-req<span class="w"> </span>-in<span class="w"> </span>server.csr<span class="w"> </span>-CA<span class="w"> </span>ca.pem<span class="w"> </span>-CAkey<span class="w"> </span>ca.key<span class="w"> </span>-CAcreateserial<span class="w"> </span>-days<span class="w"> </span><span class="m">365</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-extfile<span class="w"> </span>server.ext<span class="w"> </span>-out<span class="w"> </span>server.pem
+<span class="c1"># client certificate (mTLS only)</span>
+openssl<span class="w"> </span>req<span class="w"> </span>-newkey<span class="w"> </span>rsa:2048<span class="w"> </span>-nodes<span class="w"> </span>-keyout<span class="w"> </span>client.key<span class="w"> </span>-out<span class="w"> </span>client.csr<span class="w"> </span>-subj<span class="w"> </span><span class="s2">"/CN=client"</span>
+<span class="nb">printf</span><span class="w"> </span><span class="s1">'extendedKeyUsage=clientAuth\n'</span><span class="w"> </span>&gt;<span class="w"> </span>client.ext
+openssl<span class="w"> </span>x509<span class="w"> </span>-req<span class="w"> </span>-in<span class="w"> </span>client.csr<span class="w"> </span>-CA<span class="w"> </span>ca.pem<span class="w"> </span>-CAkey<span class="w"> </span>ca.key<span class="w"> </span>-CAcreateserial<span class="w"> </span>-days<span class="w"> </span><span class="m">365</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-extfile<span class="w"> </span>client.ext<span class="w"> </span>-out<span class="w"> </span>client.pem</code></pre></figure>
+<ul>
+<li>MUST verify the server certificate. MUST NOT disable hostname checks. nats-py may log <code>returning true from eof_received() has no effect when using ssl</code>; it was harmless in local runs.</li>
+<li>mTLS: set <code>verify: true</code> in <code>tls</code>; clients then need a cert and key. Mapping certificates to users (<code>verify_and_map</code>) and <code>handshake_first</code> are not covered (unverified).</li>
+</ul>
+<h2 id="nkeys">NKeys</h2>
+<p>The server stores only the public key (<code>U...</code>); the client signs a server nonce with the seed (<code>SU...</code>). The seed is a secret.</p>
+<figure class="code"><figcaption>NATS config</figcaption><pre class="hl"><code><span class="nt">tls</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">cert_file</span><span class="p">:</span><span class="w"> </span><span class="s2">"server.pem"</span><span class="p">,</span><span class="w"> </span><span class="nt">key_file</span><span class="p">:</span><span class="w"> </span><span class="s2">"server.key"</span><span class="p">,</span><span class="w"> </span><span class="nt">ca_file</span><span class="p">:</span><span class="w"> </span><span class="s2">"ca.pem"</span><span class="p">,</span><span class="w"> </span><span class="nt">verify</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="w"> </span><span class="p">}</span>
+<span class="nt">authorization</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">users</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">nkey</span><span class="p">:</span><span class="w"> </span>UBNW7LQA4ZWZEJZQJ4SNDSQCB6W2BNJFKSTGI4K3NYULDXKR5OGMXQHA<span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">]</span><span class="w"> </span><span class="p">}</span></code></pre></figure>
+<p>Replace the sample public key. Inside <code>accounts</code>, use <code>{ nkey: U..., permissions: {...} }</code> in place of user/password. Generate a pair with <code>createUser()</code> from <code>@nats-io/nkeys</code> (<code>getPublicKey()</code> for the server config, <code>getSeed()</code> for the secret store).</p>
+<p>Clients (<code>pip install &quot;nats-py[nkeys]&quot;</code>):</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="n">ctx</span> <span class="o">=</span> <span class="n">ssl</span><span class="o">.</span><span class="n">create_default_context</span><span class="p">(</span><span class="n">cafile</span><span class="o">=</span><span class="s2">"ca.pem"</span><span class="p">)</span>
+<span class="n">ctx</span><span class="o">.</span><span class="n">load_cert_chain</span><span class="p">(</span><span class="s2">"client.pem"</span><span class="p">,</span> <span class="s2">"client.key"</span><span class="p">)</span>           <span class="c1"># only for mTLS</span>
+<span class="n">nc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">nats</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="s2">"tls://localhost:4222"</span><span class="p">,</span> <span class="n">tls</span><span class="o">=</span><span class="n">ctx</span><span class="p">,</span> <span class="n">nkeys_seed</span><span class="o">=</span><span class="s2">"user.nk"</span><span class="p">)</span>  <span class="c1"># or nkeys_seed_str=</span></code></pre></figure>
+<figure class="code"><figcaption>TypeScript</figcaption><pre class="hl"><code><span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">connect</span><span class="p">,</span><span class="w"> </span><span class="nx">nkeyAuthenticator</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s2">"@nats-io/transport-node"</span><span class="p">;</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">nc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">connect</span><span class="p">({</span><span class="w"> </span><span class="nx">servers</span><span class="o">:</span><span class="w"> </span><span class="s2">"localhost:4222"</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">authenticator</span><span class="o">:</span><span class="w"> </span><span class="kt">nkeyAuthenticator</span><span class="p">(</span><span class="ow">new</span><span class="w"> </span><span class="nx">TextEncoder</span><span class="p">().</span><span class="nx">encode</span><span class="p">(</span><span class="nx">seed</span><span class="p">)),</span>
+<span class="w">  </span><span class="nx">tls</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">caFile</span><span class="o">:</span><span class="w"> </span><span class="s2">"ca.pem"</span><span class="p">,</span><span class="w"> </span><span class="nx">certFile</span><span class="o">:</span><span class="w"> </span><span class="s2">"client.pem"</span><span class="p">,</span><span class="w"> </span><span class="nx">keyFile</span><span class="o">:</span><span class="w"> </span><span class="s2">"client.key"</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">});</span></code></pre></figure>
+<p>JWT/operator mode and auth callout exist for decentralised or external auth; they are not covered or verified here.</p>
+<h2 id="websocket">WebSocket</h2>
+<ul>
+<li>TLS is required unless <code>no_tls: true</code> (local only).</li>
+<li><code>allowed_origins</code> rejects other browser origins with 403 but <strong>accepts requests with no Origin header</strong>. It is not authentication.</li>
+<li>Browser credentials are visible to the user: issue a per-user, narrowly permitted identity.</li>
+<li>Python needs <code>nats-py[aiohttp]</code>; without it the ImportError only reaches <code>error_cb</code> and connect keeps retrying.</li>
+</ul>
+<figure class="code"><figcaption>NATS config</figcaption><pre class="hl"><code><span class="c1"># file: ws-dev.conf</span>
+<span class="nt">listen</span><span class="p">:</span><span class="w"> </span><span class="m">127.0.0.1:4222</span>
+<span class="nt">jetstream</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">store_dir</span><span class="p">:</span><span class="w"> </span><span class="s2">"./nats-ws-dev"</span><span class="w"> </span><span class="p">}</span>
+<span class="nt">websocket</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">listen</span><span class="p">:</span><span class="w"> </span><span class="s2">"127.0.0.1:8080"</span><span class="p">,</span><span class="w"> </span><span class="nt">no_tls</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="w"> </span><span class="p">}</span></code></pre></figure>
+<h2 id="three-node-cluster">Three-node cluster</h2>
+<p>One file for all nodes; set <code>SERVER_NAME</code>, <code>ROUTE_1..3</code> (whole <code>nats-route://route:PASSWORD@host:6222</code> URLs) and passwords per node.</p>
+<figure class="code"><figcaption>NATS config</figcaption><pre class="hl"><code><span class="c1"># file: cluster.conf</span>
+<span class="nt">server_name</span><span class="p">:</span><span class="w"> </span><span class="nv">$SERVER_NAME</span><span class="w">            </span><span class="c1"># unique per node</span>
+<span class="nt">listen</span><span class="p">:</span><span class="w"> </span><span class="m">0.0.0.0:4222</span>
+<span class="nt">http</span><span class="p">:</span><span class="w"> </span><span class="m">127.0.0.1:8222</span>
+<span class="nt">jetstream</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">store_dir</span><span class="p">:</span><span class="w"> </span><span class="s2">"/data/js"</span><span class="p">,</span><span class="w"> </span><span class="nt">max_memory_store</span><span class="p">:</span><span class="w"> </span><span class="m">256MB</span><span class="p">,</span><span class="w"> </span><span class="nt">max_file_store</span><span class="p">:</span><span class="w"> </span><span class="m">1GB</span><span class="w"> </span><span class="p">}</span>
+<span class="nt">cluster</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span>C1<span class="w">                           </span><span class="c1"># same on all nodes</span>
+<span class="w">  </span><span class="nt">listen</span><span class="p">:</span><span class="w"> </span><span class="m">0.0.0.0:6222</span>
+<span class="w">  </span><span class="nt">routes</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="w"> </span><span class="nv">$ROUTE_1</span><span class="p">,</span><span class="w"> </span><span class="nv">$ROUTE_2</span><span class="p">,</span><span class="w"> </span><span class="nv">$ROUTE_3</span><span class="w"> </span><span class="p">]</span>
+<span class="w">  </span><span class="nt">authorization</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">user</span><span class="p">:</span><span class="w"> </span>route<span class="p">,</span><span class="w"> </span><span class="nt">password</span><span class="p">:</span><span class="w"> </span><span class="nv">$ROUTE_PASSWORD</span><span class="w"> </span><span class="p">}</span>
+<span class="p">}</span>
+<span class="nt">accounts</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nt">SYS</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">users</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">user</span><span class="p">:</span><span class="w"> </span>sys<span class="p">,</span><span class="w"> </span><span class="nt">password</span><span class="p">:</span><span class="w"> </span><span class="nv">$SYS_PASSWORD</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="nt">APP</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">jetstream</span><span class="p">:</span><span class="w"> </span><span class="kc">enabled</span><span class="p">,</span><span class="w"> </span><span class="nt">users</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">user</span><span class="p">:</span><span class="w"> </span>app<span class="p">,</span><span class="w"> </span><span class="nt">password</span><span class="p">:</span><span class="w"> </span><span class="nv">$APP_PASSWORD</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="p">}</span>
+<span class="nt">system_account</span><span class="p">:</span><span class="w"> </span>SYS</code></pre></figure>
+<p>Add the client <code>tls</code> block and the permissions above for production. Encrypt routes when the network is not private (every node cert needs <code>extendedKeyUsage=serverAuth,clientAuth</code>):</p>
+<figure class="code"><figcaption>NATS config</figcaption><pre class="hl"><code><span class="nt">cluster</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">tls</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">cert_file</span><span class="p">:</span><span class="w"> </span><span class="s2">"node.pem"</span><span class="p">,</span><span class="w"> </span><span class="nt">key_file</span><span class="p">:</span><span class="w"> </span><span class="s2">"node.key"</span><span class="p">,</span><span class="w"> </span><span class="nt">ca_file</span><span class="p">:</span><span class="w"> </span><span class="s2">"ca.pem"</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span></code></pre></figure>
+<p>(Merge <code>tls</code> into the existing <code>cluster</code> block; run locally with <code>no_advertise</code>.) Behind a load balancer or NAT, clients learn node addresses from the server: set <code>cluster { no_advertise: true }</code> or a per-node <code>client_advertise: &quot;host:port&quot;</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Quorum behaviour</th>
+<th>1 of 3 down</th>
+<th>2 of 3 down (survivor)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>JetStream publish (R3)</td>
+<td>works</td>
+<td><code>NoStreamResponseError</code></td>
+</tr>
+<tr>
+<td><code>/healthz</code> and <code>?js-meta-only=true</code></td>
+<td>200</td>
+<td>503</td>
+</tr>
+<tr>
+<td><code>/healthz?js-enabled-only=true</code>, <code>?js-server-only=true</code></td>
+<td>200</td>
+<td><strong>200</strong></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>MUST use an odd number of JetStream nodes (3 or 5) on separate failure domains, and R3 for important streams.</li>
+<li>MUST give clients all node URLs.</li>
+</ul>
+<h2 id="monitoring">Monitoring</h2>
+<p>Enabled only with <code>http</code>/<code>-m</code>. Endpoints: <code>/healthz /varz /connz /subsz /routez /gatewayz /leafz /accountz /accstatz /jsz /ipqueuesz /stacksz</code>. Watch <code>slow_consumers</code> and <code>slow_consumer_stats</code> in <code>/varz</code>. Use <code>/healthz?js-server-only=true</code> for &quot;process is up&quot; probes and plain <code>/healthz</code> for readiness; the <code>js-enabled-only</code> variant hides quorum loss. Details: <a href="10-testing-and-operations.html">10</a>.</p>
+<p>Limits: <code>max_payload</code> 1 MiB (above 8 MB warns; must be &lt;= <code>max_pending</code>, 64 MiB), <code>write_deadline</code> 10 s, ping every 2 min with <code>ping_max</code> 2, <code>max_connections</code> 65536. A client that cannot keep up is disconnected as a slow consumer.</p>
+<h2 id="upgrades">Upgrades</h2>
+<ul>
+<li>To 2.15: upgrade from 2.14.7 or later. Finish all nodes before scaling or moving streams (these stall in a mixed cluster).</li>
+<li>2.15 default of 1000 consumers per stream: existing consumers stay, new ones above it fail.</li>
+<li>Downgrade from 2.15 only to 2.14.7 or later, and remove <code>default_max_consumers</code> first.</li>
+<li>2.16 makes the v2 <code>$JS.ACK</code> / <code>$JS.FC</code> subjects default: update permissions and imports/exports that name the v1 form beforehand.</li>
+<li>Coming from 2.11 or earlier: 2.12 made JetStream API validation strict (<code>jetstream { strict: false }</code> is a temporary escape). Do not jump 2.12 or earlier straight to 2.15 without reading the upgrade guide.</li>
+<li>Rolling restart (documented, not executed here): non-leaders first, meta leader last; <code>kill -SIGUSR2 &lt;pid&gt;</code> (or <code>nats-server --signal ldm=&lt;pid|pidfile&gt;</code>) for lame duck, restart, wait until its replicas are current, then the next node. Lame duck defaults: grace 10 s, duration 2 min.</li>
+<li>Check a config reload with <code>nats-server -c new.conf -t</code>; <code>--test_reload</code> (2.15.3, exit 3 = restart needed) is documented, not run here.</li>
+</ul>
+<h2 id="docker--compose">Docker / Compose</h2>
+<p>The image's default config opens 4222 and 8222, has <strong>no JetStream</strong>, and contains a cluster block with the <strong>public route password <code>ruser</code>/<code>T0pS3cr3t</code></strong>. MUST supply your own config (passing flags or <code>-c</code> replaces the default). The Compose file below passes <code>docker compose config</code>; containers were not run.</p>
+<figure class="code"><figcaption>YAML</figcaption><pre class="hl"><code><span class="c1"># file: compose.yaml</span>
+<span class="nt">services</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">nats</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">image</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nats:2.15.3-alpine</span>
+<span class="w">    </span><span class="nt">command</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"-c"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"/etc/nats/server.conf"</span><span class="p p-Indicator">]</span>
+<span class="w">    </span><span class="nt">restart</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">unless-stopped</span>
+<span class="w">    </span><span class="nt">stop_signal</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">SIGUSR2</span><span class="w">          </span><span class="c1"># lame duck mode</span>
+<span class="w">    </span><span class="nt">stop_grace_period</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">60s</span>
+<span class="w">    </span><span class="nt">ports</span><span class="p">:</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"4222:4222"</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"8443:8443"</span><span class="w">               </span><span class="c1"># 8222 and 6222 are deliberately not published</span>
+<span class="w">    </span><span class="nt">env_file</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nats.env</span><span class="w">            </span><span class="c1"># the seven *_PASSWORD variables; never commit it</span>
+<span class="w">    </span><span class="nt">volumes</span><span class="p">:</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./server.conf:/etc/nats/server.conf:ro</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./tls:/etc/nats/tls:ro</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nats-data:/data</span>
+<span class="w">    </span><span class="nt">healthcheck</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">test</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"CMD"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"wget"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"-q"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"-O"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"/dev/null"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"http://127.0.0.1:8222/healthz"</span><span class="p p-Indicator">]</span>
+<span class="w">      </span><span class="nt">interval</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">10s</span>
+<span class="w">      </span><span class="nt">timeout</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">3s</span>
+<span class="w">      </span><span class="nt">retries</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span>
+<span class="nt">volumes</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">nats-data</span><span class="p">:</span></code></pre></figure>
+<h2 id="sources">Sources</h2>
+<ul>
+<li>https://github.com/nats-io/nats-server/releases/tag/v2.15.3</li>
+<li>https://github.com/nats-io/nats-server/releases/tag/v2.15.0</li>
+<li>https://nats.io/download/</li>
+<li>https://advisories.nats.io/</li>
+<li>https://advisories.nats.io/CVE/secnote-2026-16.txt (and -17, -18, -19, -22, -23, -24, -28)</li>
+<li>https://docs.nats.io/release-notes/upgrade-to-2.15</li>
+<li>https://docs.nats.io/release-notes/whats_new/whats_new_212</li>
+<li>https://docs.nats.io/reference/config/jetstream/</li>
+<li>https://docs.nats.io/running-a-nats-service/configuration/securing_nats/auth_intro/nkey_auth</li>
+<li>https://docs.nats.io/running-a-nats-service/configuration/websocket/websocket_conf</li>
+<li>https://docs.nats.io/running-a-nats-service/nats_admin/upgrading_cluster</li>
+<li>https://github.com/nats-io/nats-server (source: server/const.go, server/opts.go)</li>
+<li>https://github.com/nats-io/k8s</li>
+<li>https://github.com/nats-io/nats-docker</li>
+<li>https://github.com/docker-library/official-images/blob/master/library/nats</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in nats/.</footer>
+</body>
+</html>

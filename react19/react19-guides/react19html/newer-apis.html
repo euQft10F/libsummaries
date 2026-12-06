@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Newer APIs</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="components-state-effects.html">Components & Effects</a><a href="async-data-and-forms.html">Async & Forms</a><a href="newer-apis.html" aria-current="page">Newer APIs</a><a href="react-compiler.html">Compiler</a><a href="tooling-setup.html">Tooling</a><a href="react-doctor.html">react-doctor</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="newer-apis">Newer APIs</h1>
+<p>Read when: adding animation, acting on DOM without wrappers, keeping hidden UI alive, or setting document metadata.</p>
+<h2 id="viewtransition-addtransitiontype-19-3-stable-dom-only"><code>&lt;ViewTransition&gt;</code>, <code>addTransitionType</code> [19.3, stable, DOM only]</h2>
+<ul>
+<li>Import from <code>react</code>. Never call <code>document.startViewTransition</code> yourself.</li>
+<li>Animates only for <code>startTransition</code>, Suspense reveals and <code>useDeferredValue</code>; a plain <code>setState</code> does not.</li>
+<li>For enter/exit, no DOM node may sit between the added/removed tree's root and the boundary.</li>
+<li><code>enter</code>, <code>exit</code>, <code>update</code>, <code>share</code>, <code>default</code>: <code>"auto"</code>, <code>"none"</code>, a CSS class, or <code>{ [type]: class, default: class }</code>. Style with <code>::view-transition-new(.from-right)</code>.</li>
+<li><code>name</code> only for shared elements; unique among mounted boundaries.</li>
+<li><code>onEnter</code> etc. get <code>(instance, types)</code>; return a cleanup that cancels your animation.</li>
+<li>Reduced motion is <strong>not</strong> automatic: add a <code>prefers-reduced-motion</code> media query.</li>
+<li>Call <code>addTransitionType</code> inside <code>startTransition</code>. Types reset each commit, so a later Suspense reveal lacks them.</li>
+<li>Back-button (<code>popstate</code>) transitions don't animate unless the router uses the Navigation API.</li>
+</ul>
+<figure class="code"><figcaption>TSX</figcaption><pre class="hl"><code><span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">addTransitionType</span><span class="p">,</span><span class="w"> </span><span class="nx">startTransition</span><span class="p">,</span><span class="w"> </span><span class="nx">useState</span><span class="p">,</span><span class="w"> </span><span class="nx">ViewTransition</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react'</span><span class="p">;</span>
+
+<span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">Pager</span><span class="p">({</span><span class="w"> </span><span class="nx">pages</span><span class="w"> </span><span class="p">}</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">pages</span><span class="o">:</span><span class="w"> </span><span class="kt">readonly</span><span class="w"> </span><span class="kt">string</span><span class="p">[]</span><span class="w"> </span><span class="p">})</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="p">[</span><span class="nx">index</span><span class="p">,</span><span class="w"> </span><span class="nx">setIndex</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useState</span><span class="p">(</span><span class="mf">0</span><span class="p">);</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">go</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">(</span><span class="nx">step</span><span class="o">:</span><span class="w"> </span><span class="kt">1</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="o">-</span><span class="mf">1</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">startTransition</span><span class="p">(()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nx">addTransitionType</span><span class="p">(</span><span class="nx">step</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="mf">1</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="s1">'forward'</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="s1">'back'</span><span class="p">);</span>
+<span class="w">      </span><span class="nx">setIndex</span><span class="p">((</span><span class="nx">i</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nb">Math</span><span class="p">.</span><span class="nx">min</span><span class="p">(</span><span class="nb">Math</span><span class="p">.</span><span class="nx">max</span><span class="p">(</span><span class="nx">i</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="nx">step</span><span class="p">,</span><span class="w"> </span><span class="mf">0</span><span class="p">),</span><span class="w"> </span><span class="nx">pages</span><span class="p">.</span><span class="nx">length</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mf">1</span><span class="p">));</span>
+<span class="w">    </span><span class="p">});</span>
+<span class="w">  </span><span class="p">};</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="p">&lt;&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">button</span><span class="w"> </span><span class="na">onClick</span><span class="o">=</span><span class="p">{()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">go</span><span class="p">(</span><span class="o">-</span><span class="mf">1</span><span class="p">);</span><span class="w"> </span><span class="p">}}&gt;</span><span class="nx">Back</span><span class="p">&lt;/</span><span class="nt">button</span><span class="p">&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">button</span><span class="w"> </span><span class="na">onClick</span><span class="o">=</span><span class="p">{()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">go</span><span class="p">(</span><span class="mf">1</span><span class="p">);</span><span class="w"> </span><span class="p">}}&gt;</span><span class="nx">Next</span><span class="p">&lt;/</span><span class="nt">button</span><span class="p">&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">ViewTransition</span><span class="w"> </span><span class="na">key</span><span class="o">=</span><span class="p">{</span><span class="nx">index</span><span class="p">}</span><span class="w"> </span><span class="na">enter</span><span class="o">=</span><span class="p">{{</span><span class="w"> </span><span class="nx">forward</span><span class="o">:</span><span class="w"> </span><span class="s1">'from-right'</span><span class="p">,</span><span class="w"> </span><span class="nx">back</span><span class="o">:</span><span class="w"> </span><span class="s1">'from-left'</span><span class="p">,</span><span class="w"> </span><span class="k">default</span><span class="o">:</span><span class="w"> </span><span class="s1">'auto'</span><span class="w"> </span><span class="p">}}&gt;</span>
+<span class="w">        </span><span class="p">&lt;</span><span class="nt">p</span><span class="p">&gt;{</span><span class="nx">pages</span><span class="p">[</span><span class="nx">index</span><span class="p">]}&lt;/</span><span class="nt">p</span><span class="p">&gt;</span>
+<span class="w">      </span><span class="p">&lt;/</span><span class="nt">ViewTransition</span><span class="p">&gt;</span>
+<span class="w">    </span><span class="p">&lt;/&gt;</span>
+<span class="w">  </span><span class="p">);</span>
+<span class="p">}</span></code></pre></figure>
+<h2 id="fragment-refs-19-3">Fragment refs [19.3]</h2>
+<ul>
+<li><code>&lt;Fragment ref={...}&gt;</code> (not <code>&lt;&gt;</code>) gives a <code>FragmentInstance</code>, not an element, without adding a wrapper.</li>
+<li>Listeners, observers and <code>getClientRects</code> target <strong>first-level</strong> DOM children; <code>focus</code>/<code>focusLast</code> search deeply.</li>
+<li><code>scrollIntoView</code> takes only a boolean (an options object throws). <code>observeUsing</code> ignores text nodes.</li>
+<li>Types: the methods are declared by <code>@types/react-dom</code>. If TS says they don't exist, add <code>import type {} from 'react-dom'</code>.</li>
+</ul>
+<figure class="code"><figcaption>TSX</figcaption><pre class="hl"><code><span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">Fragment</span><span class="p">,</span><span class="w"> </span><span class="nx">useEffect</span><span class="p">,</span><span class="w"> </span><span class="nx">useEffectEvent</span><span class="p">,</span><span class="w"> </span><span class="nx">useRef</span><span class="p">,</span><span class="w"> </span><span class="kr">type</span><span class="w"> </span><span class="nx">FragmentInstance</span><span class="p">,</span><span class="w"> </span><span class="kr">type</span><span class="w"> </span><span class="nx">ReactNode</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react'</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="kr">type</span><span class="w"> </span><span class="p">{}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react-dom'</span><span class="p">;</span>
+
+<span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">InView</span><span class="p">({</span><span class="w"> </span><span class="nx">onChange</span><span class="p">,</span><span class="w"> </span><span class="nx">children</span><span class="w"> </span><span class="p">}</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">onChange</span><span class="o">:</span><span class="w"> </span><span class="p">(</span><span class="nx">visible</span><span class="o">:</span><span class="w"> </span><span class="kt">boolean</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="ow">void</span><span class="p">;</span><span class="w"> </span><span class="nx">children</span><span class="o">:</span><span class="w"> </span><span class="kt">ReactNode</span><span class="w"> </span><span class="p">})</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">ref</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useRef</span><span class="p">&lt;</span><span class="nx">FragmentInstance</span><span class="o">&gt;</span><span class="p">(</span><span class="kc">null</span><span class="p">);</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">report</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useEffectEvent</span><span class="p">(</span><span class="nx">onChange</span><span class="p">);</span>
+<span class="w">  </span><span class="nx">useEffect</span><span class="p">(()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kd">const</span><span class="w"> </span><span class="nx">fragment</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">ref</span><span class="p">.</span><span class="nx">current</span><span class="p">;</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="nx">fragment</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="p">;</span>
+<span class="w">    </span><span class="kd">const</span><span class="w"> </span><span class="nx">visible</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nb">Set</span><span class="p">&lt;</span><span class="nx">Element</span><span class="o">&gt;</span><span class="p">();</span>
+<span class="w">    </span><span class="kd">const</span><span class="w"> </span><span class="nx">observer</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nx">IntersectionObserver</span><span class="p">((</span><span class="nx">entries</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="kd">const</span><span class="w"> </span><span class="nx">entry</span><span class="w"> </span><span class="k">of</span><span class="w"> </span><span class="nx">entries</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">entry</span><span class="p">.</span><span class="nx">isIntersecting</span><span class="p">)</span><span class="w"> </span><span class="nx">visible</span><span class="p">.</span><span class="nx">add</span><span class="p">(</span><span class="nx">entry</span><span class="p">.</span><span class="nx">target</span><span class="p">);</span>
+<span class="w">        </span><span class="k">else</span><span class="w"> </span><span class="nx">visible</span><span class="p">.</span><span class="ow">delete</span><span class="p">(</span><span class="nx">entry</span><span class="p">.</span><span class="nx">target</span><span class="p">);</span>
+<span class="w">      </span><span class="p">}</span>
+<span class="w">      </span><span class="nx">report</span><span class="p">(</span><span class="nx">visible</span><span class="p">.</span><span class="nx">size</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mf">0</span><span class="p">);</span>
+<span class="w">    </span><span class="p">});</span>
+<span class="w">    </span><span class="nx">fragment</span><span class="p">.</span><span class="nx">observeUsing</span><span class="p">(</span><span class="nx">observer</span><span class="p">);</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="p">()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nx">fragment</span><span class="p">.</span><span class="nx">unobserveUsing</span><span class="p">(</span><span class="nx">observer</span><span class="p">);</span>
+<span class="w">      </span><span class="nx">observer</span><span class="p">.</span><span class="nx">disconnect</span><span class="p">();</span>
+<span class="w">    </span><span class="p">};</span>
+<span class="w">  </span><span class="p">},</span><span class="w"> </span><span class="p">[]);</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">Fragment</span><span class="w"> </span><span class="na">ref</span><span class="o">=</span><span class="p">{</span><span class="nx">ref</span><span class="p">}&gt;{</span><span class="nx">children</span><span class="p">}&lt;/</span><span class="nt">Fragment</span><span class="p">&gt;;</span>
+<span class="p">}</span></code></pre></figure>
+<h2 id="activity-19-2"><code>&lt;Activity&gt;</code> [19.2]</h2>
+<ul>
+<li><code>mode="visible" | "hidden"</code>: use instead of <code>{open &amp;&amp; &lt;Panel /&gt;}</code> when state or DOM must survive hiding.</li>
+<li>Hidden: <code>display: none</code>, Effects cleaned up, state/DOM kept, re-renders at lower priority. Shown: Effects re-run.</li>
+<li>DOM side effects continue (<code>&lt;video&gt;</code>, <code>&lt;audio&gt;</code>, <code>&lt;iframe&gt;</code>): stop them in a <code>useLayoutEffect</code> cleanup.</li>
+<li>Hidden trees pre-render Suspense data (e.g. <code>use</code>); Effect fetches don't run.</li>
+</ul>
+<figure class="code"><figcaption>TSX</figcaption><pre class="hl"><code><span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">Activity</span><span class="p">,</span><span class="w"> </span><span class="nx">useLayoutEffect</span><span class="p">,</span><span class="w"> </span><span class="nx">useRef</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react'</span><span class="p">;</span>
+
+<span class="kd">function</span><span class="w"> </span><span class="nx">Player</span><span class="p">({</span><span class="w"> </span><span class="nx">src</span><span class="w"> </span><span class="p">}</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">src</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="p">})</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">ref</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useRef</span><span class="p">&lt;</span><span class="nx">HTMLVideoElement</span><span class="o">&gt;</span><span class="p">(</span><span class="kc">null</span><span class="p">);</span>
+<span class="w">  </span><span class="nx">useLayoutEffect</span><span class="p">(()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kd">const</span><span class="w"> </span><span class="nx">video</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">ref</span><span class="p">.</span><span class="nx">current</span><span class="p">;</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="p">()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">video</span><span class="o">?</span><span class="p">.</span><span class="nx">pause</span><span class="p">();</span><span class="w"> </span><span class="p">};</span>
+<span class="w">  </span><span class="p">},</span><span class="w"> </span><span class="p">[]);</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">video</span><span class="w"> </span><span class="na">ref</span><span class="o">=</span><span class="p">{</span><span class="nx">ref</span><span class="p">}</span><span class="w"> </span><span class="na">src</span><span class="o">=</span><span class="p">{</span><span class="nx">src</span><span class="p">}</span><span class="w"> </span><span class="na">controls</span><span class="w"> </span><span class="p">/&gt;;</span>
+<span class="p">}</span>
+
+<span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">VideoTab</span><span class="p">({</span><span class="w"> </span><span class="nx">active</span><span class="p">,</span><span class="w"> </span><span class="nx">src</span><span class="w"> </span><span class="p">}</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">active</span><span class="o">:</span><span class="w"> </span><span class="kt">boolean</span><span class="p">;</span><span class="w"> </span><span class="nx">src</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="p">})</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">Activity</span><span class="w"> </span><span class="na">mode</span><span class="o">=</span><span class="p">{</span><span class="nx">active</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="s1">'visible'</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="s1">'hidden'</span><span class="p">}&gt;&lt;</span><span class="nt">Player</span><span class="w"> </span><span class="na">src</span><span class="o">=</span><span class="p">{</span><span class="nx">src</span><span class="p">}</span><span class="w"> </span><span class="p">/&gt;&lt;/</span><span class="nt">Activity</span><span class="p">&gt;;</span>
+<span class="p">}</span></code></pre></figure>
+<h2 id="metadata-and-resources-19-0">Metadata and resources [19.0]</h2>
+<ul>
+<li><code>&lt;title&gt;</code>, <code>&lt;meta&gt;</code>, <code>&lt;link&gt;</code> in components are hoisted to <code>&lt;head&gt;</code>.</li>
+<li>One mounted <code>&lt;title&gt;</code>, with a single string child: <code>&lt;title&gt;{`Order ${id}`}&lt;/title&gt;</code>, not <code>&lt;title&gt;Order {id}&lt;/title&gt;</code>.</li>
+<li><code>&lt;link rel="stylesheet" href="…" precedence="default"&gt;</code>: React orders, dedupes and waits for it.</li>
+<li><code>preload</code>, <code>preinit</code>, <code>preconnect</code>, <code>prefetchDNS</code> come from <code>react-dom</code>.</li>
+</ul>
+<h2 id="other-19-3-changes">Other 19.3 changes</h2>
+<ul>
+<li>Independent Transitions render separately; a slow one no longer holds up unrelated ones.</li>
+<li>Trusted Types objects reach DOM sinks without string coercion.</li>
+<li>New <code>onFullscreenChange</code>/<code>onFullscreenError</code>; <code>submit</code> events include <code>submitter</code>.</li>
+</ul>
+<h2 id="not-for-this-app">Not for this app</h2>
+<ul>
+<li><code>browser()</code> (<code>react-dom</code>, 19.3): <code>use(browser())</code> only affects <strong>server</strong> rendering. No use in a client-rendered app.</li>
+<li>Server only: Server Components/Functions, <code>cache</code>, <code>cacheSignal</code>, <code>react-dom/server</code>, <code>prerender</code>/<code>resume*</code>.</li>
+<li>Experimental: <code>&lt;Suspense defer&gt;</code>, <code>react@experimental</code>/<code>@canary</code>.</li>
+</ul>
+<h2 id="sources">Sources</h2>
+<ul>
+<li><a class="ext" href="https://react.dev/blog/2026/09/09/react-19-3">https://react.dev/blog/2026/09/09/react-19-3</a></li>
+<li><a class="ext" href="https://react.dev/reference/react/ViewTransition">https://react.dev/reference/react/ViewTransition</a></li>
+<li><a class="ext" href="https://react.dev/reference/react/addTransitionType">https://react.dev/reference/react/addTransitionType</a></li>
+<li><a class="ext" href="https://react.dev/reference/react/Fragment">https://react.dev/reference/react/Fragment</a></li>
+<li><a class="ext" href="https://react.dev/reference/react/Activity">https://react.dev/reference/react/Activity</a></li>
+<li><a class="ext" href="https://react.dev/reference/react-dom/browser">https://react.dev/reference/react-dom/browser</a></li>
+<li><a class="ext" href="https://react.dev/reference/react-dom/components/title">https://react.dev/reference/react-dom/components/title</a></li>
+<li><a class="ext" href="https://github.com/react/react/blob/main/CHANGELOG.md">https://github.com/react/react/blob/main/CHANGELOG.md</a></li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in react19/.</footer>
+</body>
+</html>

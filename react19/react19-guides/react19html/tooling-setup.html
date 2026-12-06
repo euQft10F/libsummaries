@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tooling setup</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="components-state-effects.html">Components & Effects</a><a href="async-data-and-forms.html">Async & Forms</a><a href="newer-apis.html">Newer APIs</a><a href="react-compiler.html">Compiler</a><a href="tooling-setup.html" aria-current="page">Tooling</a><a href="react-doctor.html">react-doctor</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="tooling-setup">Tooling setup</h1>
+<p>Read when: creating or upgrading a project, or editing Vite, TypeScript, ESLint or the entry point.</p>
+<p>Don't change an existing project's toolchain unasked. The <code>create-vite</code> 9.4 <code>react-ts</code> template ships Oxlint (not ESLint) and no compiler.</p>
+<h2 id="install">Install</h2>
+<figure class="code"><figcaption>Shell</figcaption><pre class="hl"><code>npm<span class="w"> </span>install<span class="w"> </span>react@^19.3.1<span class="w"> </span>react-dom@^19.3.1
+npm<span class="w"> </span>install<span class="w"> </span>-D<span class="w"> </span>vite@^8<span class="w"> </span>@vitejs/plugin-react@^6.3<span class="w"> </span>@types/react@^19.3<span class="w"> </span>@types/react-dom@^19.3<span class="w"> </span>@types/node
+npm<span class="w"> </span>install<span class="w"> </span>-D<span class="w"> </span>@rolldown/plugin-babel<span class="w"> </span>@babel/core<span class="w"> </span>babel-plugin-react-compiler
+npm<span class="w"> </span>install<span class="w"> </span>-D<span class="w"> </span>typescript@npm:@typescript/typescript6@^6.0.2<span class="w"> </span>@typescript/native@npm:typescript@^7.0.2
+npm<span class="w"> </span>install<span class="w"> </span>-D<span class="w"> </span>eslint@^10<span class="w"> </span>@eslint/js@^10<span class="w"> </span>typescript-eslint<span class="w"> </span>globals<span class="w"> </span>eslint-plugin-react-hooks@^7.1.1<span class="w"> </span>eslint-plugin-react-refresh</code></pre></figure>
+<ul>
+<li>Node <code>^22.18.0 || &gt;=24.11.0</code> satisfies all of the above including Babel 8; check <code>engines</code> if older.</li>
+<li>With Babel 7 and TypeScript, also add <code>-D @types/babel__core</code>.</li>
+</ul>
+<h2 id="typescript-7-with-typescript-eslint-important">TypeScript 7 with typescript-eslint [important]</h2>
+<p>TypeScript 7.0 has no programmatic API and <code>typescript-eslint</code> requires <code>&lt;6.1.0</code>. The aliases above give <code>tsc</code> = 7.0 while tools importing <code>typescript</code> get 6.0 (also available as <code>tsc6</code>). Don't force-install with <code>--legacy-peer-deps</code>.</p>
+<p>TS 7 defaults differ: <code>strict: true</code>, <code>module: esnext</code>, <code>types: []</code> (list what you need, e.g. <code>"vite/client"</code>). Keep <code>"jsx": "react-jsx"</code>, <code>"moduleResolution": "bundler"</code>, <code>"verbatimModuleSyntax": true</code>. Vite does not type-check: run <code>tsc</code> separately.</p>
+<h2 id="vite-react-compiler-babel-route-plugin-react-6">Vite + React Compiler (Babel route, plugin-react 6)</h2>
+<figure class="code"><figcaption>TypeScript</figcaption><pre class="hl"><code><span class="c1">// vite.config.ts</span>
+<span class="k">import</span><span class="w"> </span><span class="nx">babel</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'@rolldown/plugin-babel'</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="nx">react</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">reactCompilerPreset</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'@vitejs/plugin-react'</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">defineConfig</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'vite'</span><span class="p">;</span>
+
+<span class="k">export</span><span class="w"> </span><span class="k">default</span><span class="w"> </span><span class="nx">defineConfig</span><span class="p">({</span>
+<span class="w">  </span><span class="nx">plugins</span><span class="o">:</span><span class="w"> </span><span class="p">[</span><span class="nx">react</span><span class="p">(),</span><span class="w"> </span><span class="nx">babel</span><span class="p">({</span><span class="w"> </span><span class="nx">presets</span><span class="o">:</span><span class="w"> </span><span class="p">[</span><span class="nx">reactCompilerPreset</span><span class="p">()]</span><span class="w"> </span><span class="p">})],</span>
+<span class="p">});</span></code></pre></figure>
+<ul>
+<li>Don't write <code>react({ babel: { plugins: [...] } })</code>: that option was removed in plugin-react 6.0.</li>
+<li>The native alternative <code>react({ compiler: true })</code> (<code>oxc-transform-react</code>) is <strong>experimental</strong>; don't choose it unasked.</li>
+</ul>
+<h2 id="eslint">ESLint</h2>
+<ul>
+<li><code>recommended</code> in 7.1.1 already includes the compiler rules; <code>recommended-latest</code> adds <code>void-use-memo</code>.</li>
+<li>Lint compiler rules even if the compiler is off.</li>
+</ul>
+<figure class="code"><figcaption>TypeScript</figcaption><pre class="hl"><code><span class="c1">// eslint.config.js</span>
+<span class="k">import</span><span class="w"> </span><span class="nx">js</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'@eslint/js'</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="nx">reactHooks</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'eslint-plugin-react-hooks'</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">reactRefresh</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'eslint-plugin-react-refresh'</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">defineConfig</span><span class="p">,</span><span class="w"> </span><span class="nx">globalIgnores</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'eslint/config'</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="nx">globals</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'globals'</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="nx">tseslint</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'typescript-eslint'</span><span class="p">;</span>
+
+<span class="k">export</span><span class="w"> </span><span class="k">default</span><span class="w"> </span><span class="nx">defineConfig</span><span class="p">([</span>
+<span class="w">  </span><span class="nx">globalIgnores</span><span class="p">([</span><span class="s1">'dist'</span><span class="p">]),</span>
+<span class="w">  </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">files</span><span class="o">:</span><span class="w"> </span><span class="p">[</span><span class="s1">'**/*.{ts,tsx}'</span><span class="p">],</span>
+<span class="w">    </span><span class="k">extends</span><span class="o">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">      </span><span class="nx">js</span><span class="p">.</span><span class="nx">configs</span><span class="p">.</span><span class="nx">recommended</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">tseslint</span><span class="p">.</span><span class="nx">configs</span><span class="p">.</span><span class="nx">strictTypeChecked</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">reactHooks</span><span class="p">.</span><span class="nx">configs</span><span class="p">.</span><span class="nx">flat</span><span class="p">.</span><span class="nx">recommended</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">reactRefresh</span><span class="p">.</span><span class="nx">configs</span><span class="p">.</span><span class="nx">vite</span><span class="p">(),</span>
+<span class="w">    </span><span class="p">],</span>
+<span class="w">    </span><span class="nx">languageOptions</span><span class="o">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nx">globals</span><span class="o">:</span><span class="w"> </span><span class="kt">globals.browser</span><span class="p">,</span>
+<span class="w">      </span><span class="nx">parserOptions</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">projectService</span><span class="o">:</span><span class="w"> </span><span class="kt">true</span><span class="p">,</span><span class="w"> </span><span class="nx">tsconfigRootDir</span><span class="o">:</span><span class="w"> </span><span class="kt">import.meta.dirname</span><span class="w"> </span><span class="p">},</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">  </span><span class="p">},</span>
+<span class="p">]);</span></code></pre></figure>
+<p>Oxlint projects: the <code>react</code> plugin with <code>"categories": { "correctness": "error" }</code> enables most of its React Compiler rules (not <code>unsupported-syntax</code>); keep <code>react/rules-of-hooks</code> set to <code>error</code>.</p>
+<h2 id="entry-point">Entry point</h2>
+<figure class="code"><figcaption>TSX</figcaption><pre class="hl"><code><span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">StrictMode</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react'</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">createRoot</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react-dom/client'</span><span class="p">;</span>
+
+<span class="kr">declare</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">report</span><span class="p">(</span><span class="nx">error</span><span class="o">:</span><span class="w"> </span><span class="kt">unknown</span><span class="p">,</span><span class="w"> </span><span class="nx">componentStack</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="kc">undefined</span><span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="ow">void</span><span class="p">;</span>
+<span class="kr">declare</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">App</span><span class="p">()</span><span class="o">:</span><span class="w"> </span><span class="nx">React</span><span class="p">.</span><span class="nx">JSX</span><span class="p">.</span><span class="nx">Element</span><span class="p">;</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">container</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">document</span><span class="p">.</span><span class="nx">getElementById</span><span class="p">(</span><span class="s1">'root'</span><span class="p">);</span>
+<span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="nx">container</span><span class="p">)</span><span class="w"> </span><span class="k">throw</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="ne">Error</span><span class="p">(</span><span class="s1">'Missing #root'</span><span class="p">);</span>
+
+<span class="nx">createRoot</span><span class="p">(</span><span class="nx">container</span><span class="p">,</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nx">onUncaughtError</span><span class="o">:</span><span class="w"> </span><span class="p">(</span><span class="nx">error</span><span class="p">,</span><span class="w"> </span><span class="nx">info</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">report</span><span class="p">(</span><span class="nx">error</span><span class="p">,</span><span class="w"> </span><span class="nx">info</span><span class="p">.</span><span class="nx">componentStack</span><span class="p">);</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="nx">onCaughtError</span><span class="o">:</span><span class="w"> </span><span class="p">(</span><span class="nx">error</span><span class="p">,</span><span class="w"> </span><span class="nx">info</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">report</span><span class="p">(</span><span class="nx">error</span><span class="p">,</span><span class="w"> </span><span class="nx">info</span><span class="p">.</span><span class="nx">componentStack</span><span class="p">);</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="nx">onRecoverableError</span><span class="o">:</span><span class="w"> </span><span class="p">(</span><span class="nx">error</span><span class="p">,</span><span class="w"> </span><span class="nx">info</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">report</span><span class="p">(</span><span class="nx">error</span><span class="p">,</span><span class="w"> </span><span class="nx">info</span><span class="p">.</span><span class="nx">componentStack</span><span class="p">);</span><span class="w"> </span><span class="p">},</span>
+<span class="p">}).</span><span class="nx">render</span><span class="p">(</span>
+<span class="w">  </span><span class="p">&lt;</span><span class="nt">StrictMode</span><span class="p">&gt;</span>
+<span class="w">    </span><span class="p">&lt;</span><span class="nt">App</span><span class="w"> </span><span class="p">/&gt;</span>
+<span class="w">  </span><span class="p">&lt;/</span><span class="nt">StrictMode</span><span class="p">&gt;,</span>
+<span class="p">);</span></code></pre></figure>
+<p>Providing these handlers replaces the default logging, so make <code>report</code> log.</p>
+<h2 id="upgrading-from-18">Upgrading from 18</h2>
+<p>Upgrade to 18.3 first to surface deprecations, then follow the upgrade guide and its codemods (including <code>npx types-react-codemod@latest preset-19 ./src</code> for types). Codemods rewrite files: ask before running.</p>
+<h2 id="verify">Verify</h2>
+<figure class="code"><figcaption>Shell</figcaption><pre class="hl"><code>npx<span class="w"> </span>tsc<span class="w"> </span>-b<span class="w">        </span><span class="c1"># or: npx tsc --noEmit -p tsconfig.json (match the project)</span>
+npx<span class="w"> </span>eslint<span class="w"> </span>.
+npx<span class="w"> </span>vite<span class="w"> </span>build</code></pre></figure>
+<h2 id="sources">Sources</h2>
+<ul>
+<li><a class="ext" href="https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react/README.md">https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react/README.md</a></li>
+<li><a class="ext" href="https://react.dev/learn/react-compiler/installation">https://react.dev/learn/react-compiler/installation</a></li>
+<li><a class="ext" href="https://github.com/react/react/blob/main/packages/eslint-plugin-react-hooks/README.md">https://github.com/react/react/blob/main/packages/eslint-plugin-react-hooks/README.md</a></li>
+<li><a class="ext" href="https://github.com/ArnaudBarre/eslint-plugin-react-refresh">https://github.com/ArnaudBarre/eslint-plugin-react-refresh</a></li>
+<li><a class="ext" href="https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/">https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/</a></li>
+<li><a class="ext" href="https://github.com/typescript-eslint/typescript-eslint/issues/12518">https://github.com/typescript-eslint/typescript-eslint/issues/12518</a></li>
+<li><a class="ext" href="https://oxc.rs/blog/2026-08-18-react-compiler-support">https://oxc.rs/blog/2026-08-18-react-compiler-support</a></li>
+<li><a class="ext" href="https://react.dev/reference/react-dom/client/createRoot">https://react.dev/reference/react-dom/client/createRoot</a></li>
+<li><a class="ext" href="https://react.dev/blog/2024/04/25/react-19-upgrade-guide">https://react.dev/blog/2024/04/25/react-19-upgrade-guide</a></li>
+<li><a class="ext" href="https://registry.npmjs.org/">https://registry.npmjs.org/</a></li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in react19/.</footer>
+</body>
+</html>

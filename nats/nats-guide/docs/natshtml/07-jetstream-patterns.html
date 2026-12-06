@@ -1,0 +1,966 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JetStream patterns (nats-py)</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="01-server-and-security.html">01 Server &amp; Security</a><a href="02-core-nats.html">02 Core NATS</a><a href="03-python-client.html">03 Python</a><a href="04-jetstream-concepts.html">04 JS Concepts</a><a href="05-jetstream-streams-and-publishing.html">05 Streams</a><a href="06-jetstream-consumers.html">06 Consumers</a><a href="07-jetstream-patterns.html" aria-current="page">07 Patterns</a><a href="08-kv-objectstore-services.html">08 KV &amp; Services</a><a href="09-typescript.html">09 TypeScript</a><a href="10-testing-and-operations.html">10 Testing &amp; Ops</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="jetstream-patterns-nats-py">JetStream patterns (nats-py)</h1>
+<p>Checked 2026-12-05: nats-server 2.15.3 (single node, <code>nats-server -js</code>), nats-py 2.17.0, Python 3.11+. Concepts: <a href="04-jetstream-concepts.html">04</a>. Streams/publishing: <a href="05-jetstream-streams-and-publishing.html">05</a>. Consumers: <a href="06-jetstream-consumers.html">06</a>. Also: <a href="index.html">INDEX</a>, <a href="08-kv-objectstore-services.html">KV and Object Store</a>, <a href="10-testing-and-operations.html">testing and operations</a>.</p>
+<p>Put <code>natsutil.py</code> beside the other programs. Short demos ack without error handling; long-running loops MUST catch <code>nats.errors.Error</code> around handling and acks, as in <a href="06-jetstream-consumers.html">06</a>. Each program asserts its behaviour and exits 0. Each resets <strong>its own</strong> streams at start and omits most stream limits: remove the reset from real services, and bound every production stream (<a href="05-jetstream-streams-and-publishing.html#3-limits-and-discard">05</a>).</p>
+<table>
+<thead>
+<tr>
+<th>Need</th>
+<th>Pattern</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Long jobs done once by one of many workers</td>
+<td>1</td>
+</tr>
+<tr>
+<td>Failures must not loop or vanish</td>
+<td>2</td>
+</tr>
+<tr>
+<td>Several services react to the same event</td>
+<td>3</td>
+</tr>
+<tr>
+<td>Redelivery must not repeat the effect</td>
+<td>4</td>
+</tr>
+<tr>
+<td>Rebuild derived state from history</td>
+<td>5</td>
+</tr>
+<tr>
+<td>Database write and publish must not diverge</td>
+<td>6</td>
+</tr>
+</tbody>
+</table>
+<h2 id="shared-helpers">Shared helpers</h2>
+<figure class="code long"><figcaption>Python</figcaption><pre class="hl"><code><span class="c1"># file: natsutil.py</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">contextlib</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">nats</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js.errors</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span><span class="n">APIError</span><span class="p">,</span> <span class="n">FetchDisconnectedError</span><span class="p">,</span> <span class="n">NoStreamResponseError</span><span class="p">,</span>
+                            <span class="n">NotFoundError</span><span class="p">,</span> <span class="n">ServiceUnavailableError</span><span class="p">)</span>
+
+<span class="n">URL</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">getenv</span><span class="p">(</span><span class="s2">"NATS_URL"</span><span class="p">,</span> <span class="s2">"nats://localhost:4222"</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">connect</span><span class="p">(</span><span class="o">**</span><span class="n">kw</span><span class="p">):</span>
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">on_error</span><span class="p">(</span><span class="n">e</span><span class="p">):</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s2">"nats error:"</span><span class="p">,</span> <span class="nb">repr</span><span class="p">(</span><span class="n">e</span><span class="p">),</span> <span class="n">flush</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="n">attempt</span> <span class="o">=</span> <span class="n">nats</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="n">URL</span><span class="p">,</span> <span class="n">max_reconnect_attempts</span><span class="o">=-</span><span class="mi">1</span><span class="p">,</span> <span class="n">error_cb</span><span class="o">=</span><span class="n">on_error</span><span class="p">,</span> <span class="o">**</span><span class="n">kw</span><span class="p">)</span>
+    <span class="k">return</span> <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">wait_for</span><span class="p">(</span><span class="n">attempt</span><span class="p">,</span> <span class="mi">15</span><span class="p">)</span>      <span class="c1"># connect() alone can block forever</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">reset</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="o">*</span><span class="n">streams</span><span class="p">):</span>                      <span class="c1"># demos only: destroys data</span>
+    <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">streams</span><span class="p">:</span>
+        <span class="k">with</span> <span class="n">contextlib</span><span class="o">.</span><span class="n">suppress</span><span class="p">(</span><span class="n">NotFoundError</span><span class="p">):</span>
+            <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">delete_stream</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">publish_once</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">subject</span><span class="p">,</span> <span class="n">data</span><span class="p">:</span> <span class="nb">bytes</span><span class="p">,</span> <span class="n">msg_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">attempts</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span> <span class="n">headers</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+    <span class="k">for</span> <span class="n">attempt</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">attempts</span> <span class="o">+</span> <span class="mi">1</span><span class="p">):</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">return</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">publish</span><span class="p">(</span><span class="n">subject</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+                                    <span class="n">headers</span><span class="o">=</span><span class="p">{</span><span class="o">**</span><span class="p">(</span><span class="n">headers</span> <span class="ow">or</span> <span class="p">{}),</span> <span class="s2">"Nats-Msg-Id"</span><span class="p">:</span> <span class="n">msg_id</span><span class="p">})</span>
+        <span class="k">except</span> <span class="p">(</span><span class="n">nats</span><span class="o">.</span><span class="n">errors</span><span class="o">.</span><span class="n">TimeoutError</span><span class="p">,</span> <span class="n">NoStreamResponseError</span><span class="p">,</span> <span class="n">ServiceUnavailableError</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">attempt</span> <span class="o">==</span> <span class="n">attempts</span><span class="p">:</span>
+                <span class="k">raise</span>
+            <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.2</span> <span class="o">*</span> <span class="n">attempt</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">next_msg</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">psub</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mf">1.0</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""One message or None. Raises only if the connection is closed for good."""</span>
+    <span class="k">if</span> <span class="n">nc</span><span class="o">.</span><span class="n">is_closed</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="n">nats</span><span class="o">.</span><span class="n">errors</span><span class="o">.</span><span class="n">ConnectionClosedError</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">nc</span><span class="o">.</span><span class="n">is_connected</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.25</span><span class="p">)</span>
+        <span class="k">return</span> <span class="kc">None</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">return</span> <span class="p">(</span><span class="k">await</span> <span class="n">psub</span><span class="o">.</span><span class="n">fetch</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="n">timeout</span><span class="p">))[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="k">except</span> <span class="n">FetchDisconnectedError</span><span class="p">:</span>                  <span class="c1"># subclass of TimeoutError: first</span>
+        <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.5</span><span class="p">)</span>
+    <span class="k">except</span> <span class="n">nats</span><span class="o">.</span><span class="n">errors</span><span class="o">.</span><span class="n">TimeoutError</span><span class="p">:</span>
+        <span class="k">pass</span>
+    <span class="k">except</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">CancelledError</span><span class="p">:</span>                  <span class="c1"># nats.py #1113, see 06</span>
+        <span class="k">if</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">current_task</span><span class="p">()</span><span class="o">.</span><span class="n">cancelling</span><span class="p">():</span>
+            <span class="k">raise</span>
+        <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.5</span><span class="p">)</span>
+    <span class="k">except</span> <span class="p">(</span><span class="n">APIError</span><span class="p">,</span> <span class="n">nats</span><span class="o">.</span><span class="n">errors</span><span class="o">.</span><span class="n">Error</span><span class="p">)</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s2">"fetch failed:"</span><span class="p">,</span> <span class="n">e</span><span class="p">,</span> <span class="n">flush</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+    <span class="k">return</span> <span class="kc">None</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">close</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="o">*</span><span class="n">psubs</span><span class="p">):</span>
+    <span class="k">for</span> <span class="n">psub</span> <span class="ow">in</span> <span class="n">psubs</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">psub</span><span class="o">.</span><span class="n">unsubscribe</span><span class="p">()</span>                    <span class="c1"># else drain waits drain_timeout, see 06</span>
+    <span class="k">if</span> <span class="n">nc</span><span class="o">.</span><span class="n">is_connected</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">nc</span><span class="o">.</span><span class="n">drain</span><span class="p">()</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">nc</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>                            <span class="c1"># drain() raises while reconnecting</span></code></pre></figure>
+<h2 id="1-work-queue-for-long-running-calculations">1. Work queue for long-running calculations</h2>
+<figure class="code"><pre class="diagram"><code>producer --calc.jobs.price----&gt; CALC_JOBS --consumer calc-price (2 slots)--+--&gt; worker --&gt; subprocess
+         --calc.jobs.simulate-&gt; (workqueue)--consumer calc-simulate (1) ---+      |  in_progress heartbeats
+                                                                                  v
+              Object Store (large output) &lt;--- put first ---   CALC_RESULTS (Nats-Msg-Id result-&lt;job&gt;)
+                                                               then ack_sync the job</code></pre></figure>
+<p><strong>A worker that dies or hangs on the last attempt</strong> never finishes <code>handle()</code>: no <code>failed</code> result, and the job stays stuck in the work-queue stream. The same happens if publishing the result fails then, or a shutdown <code>nak</code>s that attempt. Every worker therefore also runs an advisory forwarder:</p>
+<figure class="code"><pre class="diagram"><code>MAX_DELIVERIES advisory --&gt; CALC_ADVISORIES --consumer calc-advisories--&gt; forwarder (in every worker)
+forwarder: get_msg(CALC_JOBS, seq) -&gt; unless an ok result exists, publish failed (result-&lt;job&gt;)
+           -&gt; delete_msg the job -&gt; ack the advisory</code></pre></figure>
+<ul>
+<li>MUST create the advisory stream before the first job, or advisories are lost.</li>
+<li>A missing job message means it was already handled: just ack.</li>
+<li>The advisory can wait for the exhausted consumer's next pull request, and a worker with every slot busy is not pulling. Alert on old unfinished jobs too.</li>
+<li>MUST NOT let ordinary clients publish to <code>$JS.EVENT.&gt;</code>: a forged advisory would fail and delete a live job.</li>
+<li>The demo proves this path by killing the worker on all <code>MAX_DELIVER</code> attempts. A hang was not simulated.</li>
+</ul>
+<p>Rules:</p>
+<ul>
+<li>MUST accept only <code>job_id</code> values matching <code>[A-Za-z0-9_-]{1,64}</code>: it becomes a subject token (<code>calc.results.&lt;status&gt;.&lt;job_id&gt;</code>), where <code>.</code> adds tokens and <code>*</code>, <code>&gt;</code> or spaces corrupt the subject. Check it at submit and again in the worker, since any publisher can write to the jobs subject. Reject; do not rewrite, or two jobs can collapse into one id.</li>
+<li>MUST run the calculation in a subprocess: a crash or hang cannot take down the worker, the event loop stays free for heartbeats, and it can be killed.</li>
+<li>MUST have a free slot <strong>before</strong> fetching, so no message waits (and times out) in a buffer. While full, wait for a slot <strong>or</strong> the stop signal, or shutdown stalls.</li>
+<li>MUST order the steps: store output -&gt; publish result -&gt; ack job. A crash between steps reruns the job; the dedup id stops a second result, <strong>within the results stream's <code>duplicate_window</code></strong>.</li>
+<li>MUST name large outputs by content, so a rerun cannot overwrite what an earlier result references.</li>
+<li>MUST give each job type its own consumer and slots, so slow jobs cannot starve fast ones.</li>
+<li>On SIGTERM: stop fetching, wait <code>GRACE</code>, kill and <code>nak</code> the rest. Set the orchestrator's kill timeout above <code>GRACE</code> plus <code>drain_timeout</code>. After <code>kill -9</code> of the worker the subprocess may be orphaned: contain it (container, cgroup).</li>
+</ul>
+<figure class="code long"><figcaption>Python</figcaption><pre class="hl"><code><span class="c1"># file: calc_queue.py</span>
+<span class="sd">"""python calc_queue.py           demo (starts workers itself)</span>
+<span class="sd">   python calc_queue.py worker    run a worker until SIGTERM</span>
+<span class="sd">   python calc_queue.py calc OUT  the calculation (config on stdin)"""</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">contextlib</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">hashlib</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">re</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">signal</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tempfile</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">time</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">asyncio.subprocess</span><span class="w"> </span><span class="kn">import</span> <span class="n">PIPE</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">nats</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js</span><span class="w"> </span><span class="kn">import</span> <span class="n">api</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js.errors</span><span class="w"> </span><span class="kn">import</span> <span class="n">NotFoundError</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">natsutil</span>
+
+<span class="n">ACK_WAIT</span> <span class="o">=</span> <span class="mi">2</span>                  <span class="c1"># demo; 30+ in production</span>
+<span class="n">MAX_DELIVER</span> <span class="o">=</span> <span class="mi">4</span>
+<span class="n">JOB_TIMEOUT</span> <span class="o">=</span> <span class="mi">600</span>
+<span class="n">GRACE</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">getenv</span><span class="p">(</span><span class="s2">"WORKER_GRACE"</span><span class="p">,</span> <span class="s2">"30"</span><span class="p">))</span>
+<span class="n">SLOTS</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"price"</span><span class="p">:</span> <span class="mi">2</span><span class="p">,</span> <span class="s2">"simulate"</span><span class="p">:</span> <span class="mi">1</span><span class="p">}</span>
+<span class="n">INLINE_LIMIT</span> <span class="o">=</span> <span class="mi">64</span> <span class="o">*</span> <span class="mi">1024</span>      <span class="c1"># larger outputs go to Object Store</span>
+<span class="n">BUCKET</span> <span class="o">=</span> <span class="s2">"calc-outputs"</span>
+<span class="n">JOB_ID</span> <span class="o">=</span> <span class="n">re</span><span class="o">.</span><span class="n">compile</span><span class="p">(</span><span class="sa">r</span><span class="s2">"[A-Za-z0-9_-]{1,64}"</span><span class="p">)</span>   <span class="c1"># job_id becomes a subject token</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">valid_job_id</span><span class="p">(</span><span class="n">value</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">JOB_ID</span><span class="o">.</span><span class="n">fullmatch</span><span class="p">(</span><span class="n">value</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"unsafe job_id: </span><span class="si">{</span><span class="n">value</span><span class="si">!r:</span><span class="s2">.80</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">value</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">calculate</span><span class="p">(</span><span class="n">out_path</span><span class="p">):</span>                    <span class="c1"># stand-in for the real calculation</span>
+    <span class="n">cfg</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">sys</span><span class="o">.</span><span class="n">stdin</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">cfg</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"kill_worker"</span><span class="p">):</span>              <span class="c1"># demo only: like an OOM kill of the worker</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">rmdir</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">dirname</span><span class="p">(</span><span class="n">out_path</span><span class="p">))</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">kill</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">getppid</span><span class="p">(),</span> <span class="n">signal</span><span class="o">.</span><span class="n">SIGKILL</span><span class="p">)</span>
+        <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+    <span class="k">if</span> <span class="s2">"seconds"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">cfg</span><span class="p">:</span>
+        <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span>                         <span class="c1"># exit code 2 = invalid config, never retry</span>
+    <span class="n">time</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="n">cfg</span><span class="p">[</span><span class="s2">"seconds"</span><span class="p">])</span>
+    <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">out_path</span><span class="p">,</span> <span class="s2">"w"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
+        <span class="n">json</span><span class="o">.</span><span class="n">dump</span><span class="p">({</span><span class="s2">"values"</span><span class="p">:</span> <span class="s2">"x"</span> <span class="o">*</span> <span class="n">cfg</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"size"</span><span class="p">,</span> <span class="mi">10</span><span class="p">)},</span> <span class="n">f</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">run_calc</span><span class="p">(</span><span class="n">config</span><span class="p">:</span> <span class="nb">dict</span><span class="p">,</span> <span class="n">out_path</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+    <span class="n">proc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">create_subprocess_exec</span><span class="p">(</span>
+        <span class="n">sys</span><span class="o">.</span><span class="n">executable</span><span class="p">,</span> <span class="vm">__file__</span><span class="p">,</span> <span class="s2">"calc"</span><span class="p">,</span> <span class="n">out_path</span><span class="p">,</span> <span class="n">stdin</span><span class="o">=</span><span class="n">PIPE</span><span class="p">,</span> <span class="n">start_new_session</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">async</span> <span class="k">with</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">timeout</span><span class="p">(</span><span class="n">JOB_TIMEOUT</span><span class="p">):</span>
+            <span class="k">await</span> <span class="n">proc</span><span class="o">.</span><span class="n">communicate</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">config</span><span class="p">)</span><span class="o">.</span><span class="n">encode</span><span class="p">())</span>
+        <span class="k">return</span> <span class="n">proc</span><span class="o">.</span><span class="n">returncode</span>
+    <span class="k">finally</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">proc</span><span class="o">.</span><span class="n">returncode</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>         <span class="c1"># timeout or shutdown</span>
+            <span class="n">proc</span><span class="o">.</span><span class="n">kill</span><span class="p">()</span>
+            <span class="k">await</span> <span class="n">proc</span><span class="o">.</span><span class="n">wait</span><span class="p">()</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">publish_result</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">job_id</span><span class="p">,</span> <span class="n">status</span><span class="p">,</span> <span class="o">**</span><span class="n">fields</span><span class="p">):</span>
+    <span class="n">body</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"job_id"</span><span class="p">:</span> <span class="n">job_id</span><span class="p">,</span> <span class="s2">"status"</span><span class="p">:</span> <span class="n">status</span><span class="p">,</span> <span class="o">**</span><span class="n">fields</span><span class="p">}</span>
+    <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">publish_once</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"calc.results.</span><span class="si">{</span><span class="n">status</span><span class="si">}</span><span class="s2">.</span><span class="si">{</span><span class="n">job_id</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
+                                <span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">body</span><span class="p">)</span><span class="o">.</span><span class="n">encode</span><span class="p">(),</span> <span class="sa">f</span><span class="s2">"result-</span><span class="si">{</span><span class="n">job_id</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">heartbeat</span><span class="p">(</span><span class="n">msg</span><span class="p">):</span>
+    <span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="n">ACK_WAIT</span> <span class="o">/</span> <span class="mi">4</span><span class="p">)</span>
+        <span class="k">with</span> <span class="n">contextlib</span><span class="o">.</span><span class="n">suppress</span><span class="p">(</span><span class="ne">Exception</span><span class="p">):</span>
+            <span class="k">await</span> <span class="n">msg</span><span class="o">.</span><span class="n">in_progress</span><span class="p">()</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">handle</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">store</span><span class="p">,</span> <span class="n">msg</span><span class="p">):</span>
+    <span class="n">attempt</span> <span class="o">=</span> <span class="n">msg</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">num_delivered</span>
+    <span class="n">job_id</span><span class="p">,</span> <span class="n">config</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"seq-</span><span class="si">{</span><span class="n">msg</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">sequence</span><span class="o">.</span><span class="n">stream</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="kc">None</span>
+    <span class="n">beat</span> <span class="o">=</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">create_task</span><span class="p">(</span><span class="n">heartbeat</span><span class="p">(</span><span class="n">msg</span><span class="p">))</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">job</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">msg</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+        <span class="n">config</span> <span class="o">=</span> <span class="n">job</span><span class="p">[</span><span class="s2">"config"</span><span class="p">]</span>
+        <span class="n">job_id</span> <span class="o">=</span> <span class="n">valid_job_id</span><span class="p">(</span><span class="n">job</span><span class="p">[</span><span class="s2">"job_id"</span><span class="p">])</span>      <span class="c1"># invalid: fails under the seq-N id</span>
+        <span class="k">with</span> <span class="n">tempfile</span><span class="o">.</span><span class="n">TemporaryDirectory</span><span class="p">()</span> <span class="k">as</span> <span class="n">tmp</span><span class="p">:</span>
+            <span class="n">out</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">tmp</span><span class="p">,</span> <span class="s2">"out.json"</span><span class="p">)</span>
+            <span class="n">code</span> <span class="o">=</span> <span class="k">await</span> <span class="n">run_calc</span><span class="p">(</span><span class="n">config</span><span class="p">,</span> <span class="n">out</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">code</span> <span class="o">==</span> <span class="mi">2</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"invalid config"</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">code</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"calculation exit code </span><span class="si">{</span><span class="n">code</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+            <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">out</span><span class="p">,</span> <span class="s2">"rb"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
+                <span class="n">data</span> <span class="o">=</span> <span class="n">f</span><span class="o">.</span><span class="n">read</span><span class="p">()</span>
+            <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">data</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="n">INLINE_LIMIT</span><span class="p">:</span>
+                <span class="n">result</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"output"</span><span class="p">:</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">data</span><span class="p">)}</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">digest</span> <span class="o">=</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="n">data</span><span class="p">)</span><span class="o">.</span><span class="n">hexdigest</span><span class="p">()</span>
+                <span class="n">name</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">job_id</span><span class="si">}</span><span class="s2">-</span><span class="si">{</span><span class="n">digest</span><span class="p">[:</span><span class="mi">16</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span>
+                <span class="k">await</span> <span class="n">store</span><span class="o">.</span><span class="n">put</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">data</span><span class="p">)</span>
+                <span class="n">result</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"output_ref"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"bucket"</span><span class="p">:</span> <span class="n">BUCKET</span><span class="p">,</span> <span class="s2">"name"</span><span class="p">:</span> <span class="n">name</span><span class="p">,</span>
+                                         <span class="s2">"sha256"</span><span class="p">:</span> <span class="n">digest</span><span class="p">,</span> <span class="s2">"size"</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="n">data</span><span class="p">)}}</span>
+        <span class="k">await</span> <span class="n">publish_result</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">job_id</span><span class="p">,</span> <span class="s2">"ok"</span><span class="p">,</span> <span class="n">attempt</span><span class="o">=</span><span class="n">attempt</span><span class="p">,</span> <span class="o">**</span><span class="n">result</span><span class="p">)</span>
+    <span class="k">except</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">CancelledError</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">msg</span><span class="o">.</span><span class="n">nak</span><span class="p">()</span>                     <span class="c1"># another worker takes it now</span>
+        <span class="k">raise</span>
+    <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+        <span class="n">permanent</span> <span class="o">=</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">e</span><span class="p">,</span> <span class="p">(</span><span class="ne">ValueError</span><span class="p">,</span> <span class="ne">KeyError</span><span class="p">,</span> <span class="ne">TypeError</span><span class="p">))</span>
+        <span class="k">if</span> <span class="n">permanent</span> <span class="ow">or</span> <span class="n">attempt</span> <span class="o">&gt;=</span> <span class="n">MAX_DELIVER</span><span class="p">:</span>
+            <span class="k">await</span> <span class="n">publish_result</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">job_id</span><span class="p">,</span> <span class="s2">"failed"</span><span class="p">,</span> <span class="n">attempt</span><span class="o">=</span><span class="n">attempt</span><span class="p">,</span>
+                                 <span class="n">error</span><span class="o">=</span><span class="nb">repr</span><span class="p">(</span><span class="n">e</span><span class="p">),</span> <span class="n">config</span><span class="o">=</span><span class="n">config</span><span class="p">)</span>   <span class="c1"># keep what is needed to resubmit</span>
+            <span class="k">await</span> <span class="n">msg</span><span class="o">.</span><span class="n">term</span><span class="p">()</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="k">await</span> <span class="n">msg</span><span class="o">.</span><span class="n">nak</span><span class="p">(</span><span class="n">delay</span><span class="o">=</span><span class="nb">min</span><span class="p">(</span><span class="mi">2</span> <span class="o">**</span> <span class="n">attempt</span><span class="p">,</span> <span class="mi">60</span><span class="p">))</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">msg</span><span class="o">.</span><span class="n">ack_sync</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>       <span class="c1"># outside try: a lost ack is not a job failure</span>
+    <span class="k">finally</span><span class="p">:</span>
+        <span class="n">beat</span><span class="o">.</span><span class="n">cancel</span><span class="p">()</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">consume</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">js</span><span class="p">,</span> <span class="n">store</span><span class="p">,</span> <span class="n">psub</span><span class="p">,</span> <span class="n">slots</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">stop</span><span class="p">:</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">Event</span><span class="p">):</span>
+    <span class="n">tasks</span><span class="p">:</span> <span class="nb">set</span><span class="p">[</span><span class="n">asyncio</span><span class="o">.</span><span class="n">Task</span><span class="p">]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+    <span class="n">stopping</span> <span class="o">=</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">create_task</span><span class="p">(</span><span class="n">stop</span><span class="o">.</span><span class="n">wait</span><span class="p">())</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">done</span><span class="p">(</span><span class="n">task</span><span class="p">):</span>
+        <span class="n">tasks</span><span class="o">.</span><span class="n">discard</span><span class="p">(</span><span class="n">task</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">task</span><span class="o">.</span><span class="n">cancelled</span><span class="p">()</span> <span class="ow">and</span> <span class="n">task</span><span class="o">.</span><span class="n">exception</span><span class="p">():</span>
+            <span class="nb">print</span><span class="p">(</span><span class="s2">"job not settled, will be redelivered:"</span><span class="p">,</span> <span class="n">task</span><span class="o">.</span><span class="n">exception</span><span class="p">(),</span> <span class="n">flush</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="k">while</span> <span class="ow">not</span> <span class="n">stop</span><span class="o">.</span><span class="n">is_set</span><span class="p">():</span>
+        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">tasks</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="n">slots</span><span class="p">:</span>             <span class="c1"># full: wait for a slot OR for shutdown</span>
+            <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">wait</span><span class="p">({</span><span class="n">stopping</span><span class="p">,</span> <span class="o">*</span><span class="n">tasks</span><span class="p">},</span> <span class="n">return_when</span><span class="o">=</span><span class="n">asyncio</span><span class="o">.</span><span class="n">FIRST_COMPLETED</span><span class="p">)</span>
+            <span class="k">continue</span>
+        <span class="n">msg</span> <span class="o">=</span> <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">next_msg</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">psub</span><span class="p">)</span>   <span class="c1"># fetch only when a slot is free</span>
+        <span class="k">if</span> <span class="n">msg</span><span class="p">:</span>
+            <span class="n">task</span> <span class="o">=</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">create_task</span><span class="p">(</span><span class="n">handle</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">store</span><span class="p">,</span> <span class="n">msg</span><span class="p">))</span>
+            <span class="n">tasks</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">task</span><span class="p">)</span>
+            <span class="n">task</span><span class="o">.</span><span class="n">add_done_callback</span><span class="p">(</span><span class="n">done</span><span class="p">)</span>
+    <span class="n">stopping</span><span class="o">.</span><span class="n">cancel</span><span class="p">()</span>
+    <span class="k">if</span> <span class="n">tasks</span><span class="p">:</span>
+        <span class="n">_</span><span class="p">,</span> <span class="n">late</span> <span class="o">=</span> <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">wait</span><span class="p">(</span><span class="n">tasks</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="n">GRACE</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">task</span> <span class="ow">in</span> <span class="n">late</span><span class="p">:</span>
+            <span class="n">task</span><span class="o">.</span><span class="n">cancel</span><span class="p">()</span>
+        <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="o">*</span><span class="n">late</span><span class="p">,</span> <span class="n">return_exceptions</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">forward_advisory</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">adv_msg</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Settle a job that used up max_deliver without a worker finishing it."""</span>
+    <span class="n">seq</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">adv_msg</span><span class="o">.</span><span class="n">data</span><span class="p">)[</span><span class="s2">"stream_seq"</span><span class="p">]</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">dead</span> <span class="o">=</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">get_msg</span><span class="p">(</span><span class="s2">"CALC_JOBS"</span><span class="p">,</span> <span class="n">seq</span><span class="p">)</span>
+    <span class="k">except</span> <span class="n">NotFoundError</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">adv_msg</span><span class="o">.</span><span class="n">ack_sync</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>         <span class="c1"># already handled</span>
+        <span class="k">return</span>
+    <span class="n">job_id</span><span class="p">,</span> <span class="n">config</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"seq-</span><span class="si">{</span><span class="n">seq</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="kc">None</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">job</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">dead</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+        <span class="n">config</span> <span class="o">=</span> <span class="n">job</span><span class="p">[</span><span class="s2">"config"</span><span class="p">]</span>
+        <span class="n">job_id</span> <span class="o">=</span> <span class="n">valid_job_id</span><span class="p">(</span><span class="n">job</span><span class="p">[</span><span class="s2">"job_id"</span><span class="p">])</span>
+    <span class="k">except</span> <span class="p">(</span><span class="ne">ValueError</span><span class="p">,</span> <span class="ne">KeyError</span><span class="p">,</span> <span class="ne">TypeError</span><span class="p">):</span>
+        <span class="k">pass</span>                                      <span class="c1"># unusable job: fails under the seq-N id</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">get_last_msg</span><span class="p">(</span><span class="s2">"CALC_RESULTS"</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"calc.results.ok.</span><span class="si">{</span><span class="n">job_id</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">except</span> <span class="n">NotFoundError</span><span class="p">:</span>                         <span class="c1"># no success recorded</span>
+        <span class="k">await</span> <span class="n">publish_result</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">job_id</span><span class="p">,</span> <span class="s2">"failed"</span><span class="p">,</span> <span class="n">attempt</span><span class="o">=</span><span class="n">MAX_DELIVER</span><span class="p">,</span>
+                             <span class="n">error</span><span class="o">=</span><span class="s2">"max deliveries exhausted"</span><span class="p">,</span> <span class="n">config</span><span class="o">=</span><span class="n">config</span><span class="p">)</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">delete_msg</span><span class="p">(</span><span class="s2">"CALC_JOBS"</span><span class="p">,</span> <span class="n">seq</span><span class="p">)</span>         <span class="c1"># only after the result is stored</span>
+    <span class="k">await</span> <span class="n">adv_msg</span><span class="o">.</span><span class="n">ack_sync</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">forward_advisories</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">js</span><span class="p">,</span> <span class="n">psub</span><span class="p">,</span> <span class="n">stop</span><span class="p">:</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">Event</span><span class="p">):</span>
+    <span class="k">while</span> <span class="ow">not</span> <span class="n">stop</span><span class="o">.</span><span class="n">is_set</span><span class="p">():</span>
+        <span class="n">msg</span> <span class="o">=</span> <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">next_msg</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">psub</span><span class="p">)</span>   <span class="c1"># same fetch guard as the job loops</span>
+        <span class="k">if</span> <span class="n">msg</span><span class="p">:</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="k">await</span> <span class="n">forward_advisory</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">msg</span><span class="p">)</span>
+            <span class="k">except</span> <span class="n">nats</span><span class="o">.</span><span class="n">errors</span><span class="o">.</span><span class="n">Error</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>        <span class="c1"># not acked: redelivered after ack_wait</span>
+                <span class="nb">print</span><span class="p">(</span><span class="s2">"advisory not handled:"</span><span class="p">,</span> <span class="n">e</span><span class="p">,</span> <span class="n">flush</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">worker</span><span class="p">():</span>
+    <span class="n">nc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="n">drain_timeout</span><span class="o">=</span><span class="mi">10</span><span class="p">)</span>
+    <span class="n">js</span> <span class="o">=</span> <span class="n">nc</span><span class="o">.</span><span class="n">jetstream</span><span class="p">()</span>
+    <span class="n">store</span> <span class="o">=</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">object_store</span><span class="p">(</span><span class="n">BUCKET</span><span class="p">)</span>
+    <span class="n">subs</span> <span class="o">=</span> <span class="p">{</span><span class="n">k</span><span class="p">:</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">pull_subscribe_bind</span><span class="p">(</span><span class="n">consumer</span><span class="o">=</span><span class="sa">f</span><span class="s2">"calc-</span><span class="si">{</span><span class="n">k</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="n">stream</span><span class="o">=</span><span class="s2">"CALC_JOBS"</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="n">SLOTS</span><span class="p">}</span>
+    <span class="n">advisories</span> <span class="o">=</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">pull_subscribe_bind</span><span class="p">(</span><span class="n">consumer</span><span class="o">=</span><span class="s2">"calc-advisories"</span><span class="p">,</span>
+                                              <span class="n">stream</span><span class="o">=</span><span class="s2">"CALC_ADVISORIES"</span><span class="p">)</span>
+    <span class="n">stop</span> <span class="o">=</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">Event</span><span class="p">()</span>
+    <span class="k">for</span> <span class="n">sig</span> <span class="ow">in</span> <span class="p">(</span><span class="n">signal</span><span class="o">.</span><span class="n">SIGINT</span><span class="p">,</span> <span class="n">signal</span><span class="o">.</span><span class="n">SIGTERM</span><span class="p">):</span>
+        <span class="n">asyncio</span><span class="o">.</span><span class="n">get_running_loop</span><span class="p">()</span><span class="o">.</span><span class="n">add_signal_handler</span><span class="p">(</span><span class="n">sig</span><span class="p">,</span> <span class="n">stop</span><span class="o">.</span><span class="n">set</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">"ready"</span><span class="p">,</span> <span class="n">flush</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="k">async</span> <span class="k">with</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">TaskGroup</span><span class="p">()</span> <span class="k">as</span> <span class="n">tg</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">kind</span><span class="p">,</span> <span class="n">psub</span> <span class="ow">in</span> <span class="n">subs</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+            <span class="n">tg</span><span class="o">.</span><span class="n">create_task</span><span class="p">(</span><span class="n">consume</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">js</span><span class="p">,</span> <span class="n">store</span><span class="p">,</span> <span class="n">psub</span><span class="p">,</span> <span class="n">SLOTS</span><span class="p">[</span><span class="n">kind</span><span class="p">],</span> <span class="n">stop</span><span class="p">))</span>
+        <span class="n">tg</span><span class="o">.</span><span class="n">create_task</span><span class="p">(</span><span class="n">forward_advisories</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">js</span><span class="p">,</span> <span class="n">advisories</span><span class="p">,</span> <span class="n">stop</span><span class="p">))</span>
+    <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">close</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="o">*</span><span class="n">subs</span><span class="o">.</span><span class="n">values</span><span class="p">(),</span> <span class="n">advisories</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">"worker stopped"</span><span class="p">,</span> <span class="n">flush</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">provision</span><span class="p">(</span><span class="n">js</span><span class="p">):</span>
+    <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">reset</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"CALC_JOBS"</span><span class="p">,</span> <span class="s2">"CALC_RESULTS"</span><span class="p">,</span> <span class="s2">"CALC_ADVISORIES"</span><span class="p">)</span>    <span class="c1"># demo only</span>
+    <span class="k">with</span> <span class="n">contextlib</span><span class="o">.</span><span class="n">suppress</span><span class="p">(</span><span class="n">NotFoundError</span><span class="p">):</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">delete_object_store</span><span class="p">(</span><span class="n">BUCKET</span><span class="p">)</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_stream</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">StreamConfig</span><span class="p">(</span>
+        <span class="n">name</span><span class="o">=</span><span class="s2">"CALC_JOBS"</span><span class="p">,</span> <span class="n">subjects</span><span class="o">=</span><span class="p">[</span><span class="s2">"calc.jobs.*"</span><span class="p">],</span> <span class="n">retention</span><span class="o">=</span><span class="n">api</span><span class="o">.</span><span class="n">RetentionPolicy</span><span class="o">.</span><span class="n">WORK_QUEUE</span><span class="p">,</span>
+        <span class="n">discard</span><span class="o">=</span><span class="n">api</span><span class="o">.</span><span class="n">DiscardPolicy</span><span class="o">.</span><span class="n">NEW</span><span class="p">,</span> <span class="n">max_msgs</span><span class="o">=</span><span class="mi">100_000</span><span class="p">,</span> <span class="n">duplicate_window</span><span class="o">=</span><span class="mi">3600</span><span class="p">))</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_stream</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">StreamConfig</span><span class="p">(</span>
+        <span class="n">name</span><span class="o">=</span><span class="s2">"CALC_RESULTS"</span><span class="p">,</span> <span class="n">subjects</span><span class="o">=</span><span class="p">[</span><span class="s2">"calc.results.&gt;"</span><span class="p">],</span> <span class="n">max_age</span><span class="o">=</span><span class="mi">7</span> <span class="o">*</span> <span class="mi">24</span> <span class="o">*</span> <span class="mi">3600</span><span class="p">,</span>
+        <span class="n">duplicate_window</span><span class="o">=</span><span class="mi">3600</span><span class="p">))</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">create_object_store</span><span class="p">(</span><span class="n">BUCKET</span><span class="p">)</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_stream</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">StreamConfig</span><span class="p">(</span>
+        <span class="n">name</span><span class="o">=</span><span class="s2">"CALC_ADVISORIES"</span><span class="p">,</span> <span class="n">max_age</span><span class="o">=</span><span class="mi">7</span> <span class="o">*</span> <span class="mi">24</span> <span class="o">*</span> <span class="mi">3600</span><span class="p">,</span>
+        <span class="n">subjects</span><span class="o">=</span><span class="p">[</span><span class="s2">"$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.CALC_JOBS.*"</span><span class="p">]))</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_consumer</span><span class="p">(</span><span class="s2">"CALC_ADVISORIES"</span><span class="p">,</span> <span class="n">api</span><span class="o">.</span><span class="n">ConsumerConfig</span><span class="p">(</span>
+        <span class="n">durable_name</span><span class="o">=</span><span class="s2">"calc-advisories"</span><span class="p">,</span> <span class="n">ack_wait</span><span class="o">=</span><span class="mi">30</span><span class="p">))</span>   <span class="c1"># unlimited retries</span>
+    <span class="k">for</span> <span class="n">kind</span><span class="p">,</span> <span class="n">slots</span> <span class="ow">in</span> <span class="n">SLOTS</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_consumer</span><span class="p">(</span><span class="s2">"CALC_JOBS"</span><span class="p">,</span> <span class="n">api</span><span class="o">.</span><span class="n">ConsumerConfig</span><span class="p">(</span>
+            <span class="n">durable_name</span><span class="o">=</span><span class="sa">f</span><span class="s2">"calc-</span><span class="si">{</span><span class="n">kind</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="n">filter_subject</span><span class="o">=</span><span class="sa">f</span><span class="s2">"calc.jobs.</span><span class="si">{</span><span class="n">kind</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
+            <span class="n">ack_wait</span><span class="o">=</span><span class="n">ACK_WAIT</span><span class="p">,</span> <span class="n">max_deliver</span><span class="o">=</span><span class="n">MAX_DELIVER</span><span class="p">,</span> <span class="n">max_ack_pending</span><span class="o">=</span><span class="n">slots</span> <span class="o">*</span> <span class="mi">20</span><span class="p">))</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">submit</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">kind</span><span class="p">,</span> <span class="n">job_id</span><span class="p">,</span> <span class="n">config</span><span class="p">):</span>
+    <span class="n">valid_job_id</span><span class="p">(</span><span class="n">job_id</span><span class="p">)</span>
+    <span class="n">body</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span><span class="s2">"job_id"</span><span class="p">:</span> <span class="n">job_id</span><span class="p">,</span> <span class="s2">"config"</span><span class="p">:</span> <span class="n">config</span><span class="p">})</span><span class="o">.</span><span class="n">encode</span><span class="p">()</span>
+    <span class="k">return</span> <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">publish_once</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"calc.jobs.</span><span class="si">{</span><span class="n">kind</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="n">body</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"job-</span><span class="si">{</span><span class="n">job_id</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">start_worker</span><span class="p">(</span><span class="n">grace</span><span class="p">):</span>
+    <span class="n">proc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">create_subprocess_exec</span><span class="p">(</span>
+        <span class="n">sys</span><span class="o">.</span><span class="n">executable</span><span class="p">,</span> <span class="vm">__file__</span><span class="p">,</span> <span class="s2">"worker"</span><span class="p">,</span> <span class="n">stdout</span><span class="o">=</span><span class="n">PIPE</span><span class="p">,</span>
+        <span class="n">env</span><span class="o">=</span><span class="p">{</span><span class="o">**</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">,</span> <span class="s2">"WORKER_GRACE"</span><span class="p">:</span> <span class="nb">str</span><span class="p">(</span><span class="n">grace</span><span class="p">)})</span>
+    <span class="k">async</span> <span class="k">with</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">timeout</span><span class="p">(</span><span class="mi">10</span><span class="p">):</span>
+        <span class="k">assert</span> <span class="p">(</span><span class="k">await</span> <span class="n">proc</span><span class="o">.</span><span class="n">stdout</span><span class="o">.</span><span class="n">readline</span><span class="p">())</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span> <span class="o">==</span> <span class="sa">b</span><span class="s2">"ready"</span>
+    <span class="k">return</span> <span class="n">proc</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">stop_worker</span><span class="p">(</span><span class="n">proc</span><span class="p">):</span>
+    <span class="n">proc</span><span class="o">.</span><span class="n">send_signal</span><span class="p">(</span><span class="n">signal</span><span class="o">.</span><span class="n">SIGTERM</span><span class="p">)</span>
+    <span class="k">async</span> <span class="k">with</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">timeout</span><span class="p">(</span><span class="mi">15</span><span class="p">):</span>
+        <span class="n">out</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="k">await</span> <span class="n">proc</span><span class="o">.</span><span class="n">communicate</span><span class="p">()</span>
+    <span class="k">assert</span> <span class="n">proc</span><span class="o">.</span><span class="n">returncode</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">and</span> <span class="sa">b</span><span class="s2">"worker stopped"</span> <span class="ow">in</span> <span class="n">out</span><span class="p">,</span> <span class="p">(</span><span class="n">proc</span><span class="o">.</span><span class="n">returncode</span><span class="p">,</span> <span class="n">out</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">result_of</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">job_id</span><span class="p">):</span>
+    <span class="k">async</span> <span class="k">with</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">timeout</span><span class="p">(</span><span class="mi">30</span><span class="p">):</span>
+        <span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">status</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"ok"</span><span class="p">,</span> <span class="s2">"failed"</span><span class="p">):</span>
+                <span class="k">with</span> <span class="n">contextlib</span><span class="o">.</span><span class="n">suppress</span><span class="p">(</span><span class="n">NotFoundError</span><span class="p">):</span>
+                    <span class="n">m</span> <span class="o">=</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">get_last_msg</span><span class="p">(</span><span class="s2">"CALC_RESULTS"</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"calc.results.</span><span class="si">{</span><span class="n">status</span><span class="si">}</span><span class="s2">.</span><span class="si">{</span><span class="n">job_id</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+                    <span class="k">return</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">m</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+            <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.1</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">kill_on_every_attempt</span><span class="p">(</span><span class="n">js</span><span class="p">):</span>
+    <span class="k">await</span> <span class="n">submit</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"simulate"</span><span class="p">,</span> <span class="s2">"dead"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"kill_worker"</span><span class="p">:</span> <span class="kc">True</span><span class="p">})</span>
+    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">MAX_DELIVER</span><span class="p">):</span>
+        <span class="n">proc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">start_worker</span><span class="p">(</span><span class="n">grace</span><span class="o">=</span><span class="mi">30</span><span class="p">)</span>
+        <span class="k">async</span> <span class="k">with</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">timeout</span><span class="p">(</span><span class="mi">30</span><span class="p">):</span>
+            <span class="k">await</span> <span class="n">proc</span><span class="o">.</span><span class="n">communicate</span><span class="p">()</span>
+        <span class="k">assert</span> <span class="n">proc</span><span class="o">.</span><span class="n">returncode</span> <span class="o">==</span> <span class="o">-</span><span class="n">signal</span><span class="o">.</span><span class="n">SIGKILL</span><span class="p">,</span> <span class="n">proc</span><span class="o">.</span><span class="n">returncode</span>
+    <span class="c1"># nobody handled it: no result, and the job is still in the work queue</span>
+    <span class="k">assert</span> <span class="p">(</span><span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">stream_info</span><span class="p">(</span><span class="s2">"CALC_JOBS"</span><span class="p">))</span><span class="o">.</span><span class="n">state</span><span class="o">.</span><span class="n">messages</span> <span class="o">==</span> <span class="mi">1</span>
+    <span class="k">for</span> <span class="n">status</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"ok"</span><span class="p">,</span> <span class="s2">"failed"</span><span class="p">):</span>
+        <span class="k">with</span> <span class="n">contextlib</span><span class="o">.</span><span class="n">suppress</span><span class="p">(</span><span class="n">NotFoundError</span><span class="p">):</span>
+            <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">get_last_msg</span><span class="p">(</span><span class="s2">"CALC_RESULTS"</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"calc.results.</span><span class="si">{</span><span class="n">status</span><span class="si">}</span><span class="s2">.dead"</span><span class="p">)</span>
+            <span class="k">raise</span> <span class="ne">AssertionError</span><span class="p">(</span><span class="s2">"unexpected result"</span><span class="p">)</span>
+
+    <span class="n">healthy</span> <span class="o">=</span> <span class="k">await</span> <span class="n">start_worker</span><span class="p">(</span><span class="n">grace</span><span class="o">=</span><span class="mi">30</span><span class="p">)</span>       <span class="c1"># its pulls release the advisory</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">r</span> <span class="o">=</span> <span class="k">await</span> <span class="n">result_of</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"dead"</span><span class="p">)</span>
+        <span class="k">assert</span> <span class="p">(</span><span class="n">r</span><span class="p">[</span><span class="s2">"status"</span><span class="p">],</span> <span class="n">r</span><span class="p">[</span><span class="s2">"error"</span><span class="p">])</span> <span class="o">==</span> <span class="p">(</span><span class="s2">"failed"</span><span class="p">,</span> <span class="s2">"max deliveries exhausted"</span><span class="p">),</span> <span class="n">r</span>
+        <span class="k">assert</span> <span class="n">r</span><span class="p">[</span><span class="s2">"config"</span><span class="p">]</span> <span class="o">==</span> <span class="p">{</span><span class="s2">"kill_worker"</span><span class="p">:</span> <span class="kc">True</span><span class="p">}</span>
+        <span class="k">async</span> <span class="k">with</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">timeout</span><span class="p">(</span><span class="mi">10</span><span class="p">):</span>
+            <span class="k">while</span> <span class="p">(</span><span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">stream_info</span><span class="p">(</span><span class="s2">"CALC_JOBS"</span><span class="p">))</span><span class="o">.</span><span class="n">state</span><span class="o">.</span><span class="n">messages</span><span class="p">:</span>
+                <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.1</span><span class="p">)</span>
+    <span class="k">finally</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">stop_worker</span><span class="p">(</span><span class="n">healthy</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">demo</span><span class="p">():</span>
+    <span class="n">nc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">connect</span><span class="p">()</span>
+    <span class="n">js</span> <span class="o">=</span> <span class="n">nc</span><span class="o">.</span><span class="n">jetstream</span><span class="p">()</span>
+    <span class="k">await</span> <span class="n">provision</span><span class="p">(</span><span class="n">js</span><span class="p">)</span>
+    <span class="n">first</span> <span class="o">=</span> <span class="k">await</span> <span class="n">start_worker</span><span class="p">(</span><span class="n">grace</span><span class="o">=</span><span class="mf">0.5</span><span class="p">)</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">submit</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"price"</span><span class="p">,</span> <span class="s2">"p1"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"seconds"</span><span class="p">:</span> <span class="mf">0.2</span><span class="p">})</span>
+        <span class="k">assert</span> <span class="p">(</span><span class="k">await</span> <span class="n">submit</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"price"</span><span class="p">,</span> <span class="s2">"p1"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"seconds"</span><span class="p">:</span> <span class="mf">0.2</span><span class="p">}))</span><span class="o">.</span><span class="n">duplicate</span>
+        <span class="k">await</span> <span class="n">submit</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"price"</span><span class="p">,</span> <span class="s2">"p2"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"seconds"</span><span class="p">:</span> <span class="n">ACK_WAIT</span> <span class="o">*</span> <span class="mf">1.6</span><span class="p">})</span>       <span class="c1"># needs heartbeats</span>
+        <span class="k">await</span> <span class="n">submit</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"simulate"</span><span class="p">,</span> <span class="s2">"s1"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"seconds"</span><span class="p">:</span> <span class="mf">0.2</span><span class="p">,</span> <span class="s2">"size"</span><span class="p">:</span> <span class="mi">300_000</span><span class="p">})</span>
+        <span class="k">await</span> <span class="n">submit</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"price"</span><span class="p">,</span> <span class="s2">"bad"</span><span class="p">,</span> <span class="p">{})</span>
+        <span class="k">for</span> <span class="n">job_id</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"p1"</span><span class="p">,</span> <span class="s2">"p2"</span><span class="p">):</span>
+            <span class="n">r</span> <span class="o">=</span> <span class="k">await</span> <span class="n">result_of</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">job_id</span><span class="p">)</span>
+            <span class="k">assert</span> <span class="p">(</span><span class="n">r</span><span class="p">[</span><span class="s2">"status"</span><span class="p">],</span> <span class="n">r</span><span class="p">[</span><span class="s2">"attempt"</span><span class="p">])</span> <span class="o">==</span> <span class="p">(</span><span class="s2">"ok"</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">r</span>
+        <span class="n">ref</span> <span class="o">=</span> <span class="p">(</span><span class="k">await</span> <span class="n">result_of</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"s1"</span><span class="p">))[</span><span class="s2">"output_ref"</span><span class="p">]</span>
+        <span class="n">data</span> <span class="o">=</span> <span class="p">(</span><span class="k">await</span> <span class="p">(</span><span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">object_store</span><span class="p">(</span><span class="n">ref</span><span class="p">[</span><span class="s2">"bucket"</span><span class="p">]))</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">ref</span><span class="p">[</span><span class="s2">"name"</span><span class="p">]))</span><span class="o">.</span><span class="n">data</span>
+        <span class="k">assert</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="n">data</span><span class="p">)</span><span class="o">.</span><span class="n">hexdigest</span><span class="p">()</span> <span class="o">==</span> <span class="n">ref</span><span class="p">[</span><span class="s2">"sha256"</span><span class="p">]</span>
+        <span class="k">assert</span> <span class="p">(</span><span class="k">await</span> <span class="n">result_of</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"bad"</span><span class="p">))[</span><span class="s2">"status"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"failed"</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">await</span> <span class="n">submit</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"price"</span><span class="p">,</span> <span class="s2">"a.*"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"seconds"</span><span class="p">:</span> <span class="mi">0</span><span class="p">})</span>
+            <span class="k">raise</span> <span class="ne">AssertionError</span><span class="p">(</span><span class="s2">"unsafe job_id accepted"</span><span class="p">)</span>
+        <span class="k">except</span> <span class="ne">ValueError</span><span class="p">:</span>
+            <span class="k">pass</span>
+
+        <span class="k">await</span> <span class="n">submit</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"simulate"</span><span class="p">,</span> <span class="s2">"p3"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"seconds"</span><span class="p">:</span> <span class="mi">3</span><span class="p">})</span>                 <span class="c1"># SIGTERM while full</span>
+        <span class="k">async</span> <span class="k">with</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">timeout</span><span class="p">(</span><span class="mi">10</span><span class="p">):</span>
+            <span class="k">while</span> <span class="ow">not</span> <span class="p">(</span><span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">consumer_info</span><span class="p">(</span><span class="s2">"CALC_JOBS"</span><span class="p">,</span> <span class="s2">"calc-simulate"</span><span class="p">))</span><span class="o">.</span><span class="n">num_ack_pending</span><span class="p">:</span>
+                <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.05</span><span class="p">)</span>
+    <span class="k">finally</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">first</span><span class="o">.</span><span class="n">returncode</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">await</span> <span class="n">stop_worker</span><span class="p">(</span><span class="n">first</span><span class="p">)</span>
+
+    <span class="n">second</span> <span class="o">=</span> <span class="k">await</span> <span class="n">start_worker</span><span class="p">(</span><span class="n">grace</span><span class="o">=</span><span class="mi">30</span><span class="p">)</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">r</span> <span class="o">=</span> <span class="k">await</span> <span class="n">result_of</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"p3"</span><span class="p">)</span>
+        <span class="k">assert</span> <span class="p">(</span><span class="n">r</span><span class="p">[</span><span class="s2">"status"</span><span class="p">],</span> <span class="n">r</span><span class="p">[</span><span class="s2">"attempt"</span><span class="p">])</span> <span class="o">==</span> <span class="p">(</span><span class="s2">"ok"</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="n">r</span>
+    <span class="k">finally</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">stop_worker</span><span class="p">(</span><span class="n">second</span><span class="p">)</span>
+    <span class="k">await</span> <span class="n">kill_on_every_attempt</span><span class="p">(</span><span class="n">js</span><span class="p">)</span>
+    <span class="k">assert</span> <span class="p">(</span><span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">stream_info</span><span class="p">(</span><span class="s2">"CALC_RESULTS"</span><span class="p">))</span><span class="o">.</span><span class="n">state</span><span class="o">.</span><span class="n">messages</span> <span class="o">==</span> <span class="mi">6</span>
+    <span class="k">assert</span> <span class="p">(</span><span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">stream_info</span><span class="p">(</span><span class="s2">"CALC_JOBS"</span><span class="p">))</span><span class="o">.</span><span class="n">state</span><span class="o">.</span><span class="n">messages</span> <span class="o">==</span> <span class="mi">0</span>
+    <span class="k">await</span> <span class="n">nc</span><span class="o">.</span><span class="n">drain</span><span class="p">()</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">"OK"</span><span class="p">)</span>
+
+
+<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">"__main__"</span><span class="p">:</span>
+    <span class="n">mode</span> <span class="o">=</span> <span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span> <span class="k">else</span> <span class="s2">"demo"</span>
+    <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"calc"</span><span class="p">:</span>
+        <span class="n">calculate</span><span class="p">(</span><span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">[</span><span class="mi">2</span><span class="p">])</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">worker</span><span class="p">()</span> <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"worker"</span> <span class="k">else</span> <span class="n">demo</span><span class="p">())</span></code></pre></figure>
+<h2 id="2-retries-and-dead-letter-stream">2. Retries and dead-letter stream</h2>
+<p>JetStream has <strong>no built-in dead-letter queue</strong>. A dead letter arrives by two paths and you need both:</p>
+<figure class="code"><pre class="diagram"><code>A. handler fails, worker alive:   nak(delay) ... last attempt -&gt; publish to DLQ -&gt; term
+B. worker dies or hangs on the last attempt: nobody runs your code
+   server -&gt; $JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.&lt;stream&gt;.&lt;consumer&gt;
+          -&gt; captured by a stream -&gt; forwarder: get_msg(seq) -&gt; publish to DLQ -&gt; delete original</code></pre></figure>
+<ul>
+<li>MUST publish to the DLQ <strong>before</strong> <code>term()</code>: on a work queue <code>term()</code> deletes the message.</li>
+<li>MUST capture advisories with a stream created beforehand: they are core messages and otherwise lost.</li>
+<li>The advisory carries only <code>stream</code>, <code>consumer</code>, <code>stream_seq</code>, <code>deliveries</code>, not the payload.</li>
+<li>The advisory can wait until the consumer gets <strong>another pull request</strong> (tested). A healthy worker must keep pulling.</li>
+<li>MUST use one dedup id for both paths, and alert on DLQ growth.</li>
+<li>Heartbeats and job timeout are left out here for brevity: add them as in <a href="06-jetstream-consumers.html">06</a>.</li>
+<li><code>forward_advisory</code> deletes the original: right for a work queue, wrong for a shared limits stream.</li>
+</ul>
+<figure class="code long"><figcaption>Python</figcaption><pre class="hl"><code><span class="c1"># file: retry_dlq.py</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">nats</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js</span><span class="w"> </span><span class="kn">import</span> <span class="n">api</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js.errors</span><span class="w"> </span><span class="kn">import</span> <span class="n">NotFoundError</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">natsutil</span>
+
+<span class="n">MAX_DELIVER</span> <span class="o">=</span> <span class="mi">3</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Poison</span><span class="p">(</span><span class="ne">Exception</span><span class="p">):</span>
+    <span class="k">pass</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">to_dlq</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">stream</span><span class="p">,</span> <span class="n">seq</span><span class="p">,</span> <span class="n">subject</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="n">reason</span><span class="p">):</span>
+    <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">publish_once</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"rt.dlq.</span><span class="si">{</span><span class="n">subject</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"dlq-</span><span class="si">{</span><span class="n">stream</span><span class="si">}</span><span class="s2">-</span><span class="si">{</span><span class="n">seq</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
+                                <span class="n">headers</span><span class="o">=</span><span class="p">{</span><span class="s2">"X-Original-Subject"</span><span class="p">:</span> <span class="n">subject</span><span class="p">,</span> <span class="s2">"X-Reason"</span><span class="p">:</span> <span class="n">reason</span><span class="p">[:</span><span class="mi">200</span><span class="p">]})</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">work</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">msg</span><span class="p">,</span> <span class="n">handler</span><span class="p">):</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">handler</span><span class="p">(</span><span class="n">msg</span><span class="p">)</span>
+    <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+        <span class="n">attempt</span> <span class="o">=</span> <span class="n">msg</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">num_delivered</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">e</span><span class="p">,</span> <span class="n">Poison</span><span class="p">)</span> <span class="ow">or</span> <span class="n">attempt</span> <span class="o">&gt;=</span> <span class="n">MAX_DELIVER</span><span class="p">:</span>
+            <span class="k">await</span> <span class="n">to_dlq</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">msg</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">stream</span><span class="p">,</span> <span class="n">msg</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">sequence</span><span class="o">.</span><span class="n">stream</span><span class="p">,</span>
+                         <span class="n">msg</span><span class="o">.</span><span class="n">subject</span><span class="p">,</span> <span class="n">msg</span><span class="o">.</span><span class="n">data</span><span class="p">,</span> <span class="nb">repr</span><span class="p">(</span><span class="n">e</span><span class="p">))</span>
+            <span class="k">await</span> <span class="n">msg</span><span class="o">.</span><span class="n">term</span><span class="p">()</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="k">await</span> <span class="n">msg</span><span class="o">.</span><span class="n">nak</span><span class="p">(</span><span class="n">delay</span><span class="o">=</span><span class="mf">0.5</span> <span class="o">*</span> <span class="n">attempt</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">msg</span><span class="o">.</span><span class="n">ack_sync</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">forward_advisory</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">adv_msg</span><span class="p">):</span>
+    <span class="n">adv</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">adv_msg</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+    <span class="n">stream</span><span class="p">,</span> <span class="n">seq</span> <span class="o">=</span> <span class="n">adv</span><span class="p">[</span><span class="s2">"stream"</span><span class="p">],</span> <span class="n">adv</span><span class="p">[</span><span class="s2">"stream_seq"</span><span class="p">]</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">dead</span> <span class="o">=</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">get_msg</span><span class="p">(</span><span class="n">stream</span><span class="p">,</span> <span class="n">seq</span><span class="p">)</span>
+        <span class="k">await</span> <span class="n">to_dlq</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">stream</span><span class="p">,</span> <span class="n">seq</span><span class="p">,</span> <span class="n">dead</span><span class="o">.</span><span class="n">subject</span><span class="p">,</span> <span class="n">dead</span><span class="o">.</span><span class="n">data</span> <span class="ow">or</span> <span class="sa">b</span><span class="s2">""</span><span class="p">,</span> <span class="s2">"max deliveries"</span><span class="p">)</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">delete_msg</span><span class="p">(</span><span class="n">stream</span><span class="p">,</span> <span class="n">seq</span><span class="p">)</span>
+    <span class="k">except</span> <span class="n">NotFoundError</span><span class="p">:</span>
+        <span class="k">pass</span>                                    <span class="c1"># already handled</span>
+    <span class="k">await</span> <span class="n">adv_msg</span><span class="o">.</span><span class="n">ack_sync</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">loop</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">psub</span><span class="p">,</span> <span class="n">callback</span><span class="p">,</span> <span class="n">stop</span><span class="p">):</span>
+    <span class="k">while</span> <span class="ow">not</span> <span class="n">stop</span><span class="o">.</span><span class="n">is_set</span><span class="p">():</span>
+        <span class="n">msg</span> <span class="o">=</span> <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">next_msg</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">psub</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">msg</span><span class="p">:</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="k">await</span> <span class="n">callback</span><span class="p">(</span><span class="n">msg</span><span class="p">)</span>
+            <span class="k">except</span> <span class="n">nats</span><span class="o">.</span><span class="n">errors</span><span class="o">.</span><span class="n">Error</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>      <span class="c1"># not settled: it will be redelivered</span>
+                <span class="nb">print</span><span class="p">(</span><span class="s2">"could not settle:"</span><span class="p">,</span> <span class="n">e</span><span class="p">,</span> <span class="n">flush</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">redrive</span><span class="p">(</span><span class="n">js</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""After fixing the cause: move dead letters back, one by one."""</span>
+    <span class="n">info</span> <span class="o">=</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">stream_info</span><span class="p">(</span><span class="s2">"RT_DLQ"</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">seq</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">info</span><span class="o">.</span><span class="n">state</span><span class="o">.</span><span class="n">first_seq</span><span class="p">,</span> <span class="n">info</span><span class="o">.</span><span class="n">state</span><span class="o">.</span><span class="n">last_seq</span> <span class="o">+</span> <span class="mi">1</span><span class="p">):</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">m</span> <span class="o">=</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">get_msg</span><span class="p">(</span><span class="s2">"RT_DLQ"</span><span class="p">,</span> <span class="n">seq</span><span class="p">)</span>
+        <span class="k">except</span> <span class="n">NotFoundError</span><span class="p">:</span>
+            <span class="k">continue</span>
+        <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">publish_once</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">m</span><span class="o">.</span><span class="n">headers</span><span class="p">[</span><span class="s2">"X-Original-Subject"</span><span class="p">],</span> <span class="n">m</span><span class="o">.</span><span class="n">data</span> <span class="ow">or</span> <span class="sa">b</span><span class="s2">""</span><span class="p">,</span>
+                                    <span class="sa">f</span><span class="s2">"redrive-</span><span class="si">{</span><span class="n">seq</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>   <span class="c1"># new id: the original may be remembered</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">delete_msg</span><span class="p">(</span><span class="s2">"RT_DLQ"</span><span class="p">,</span> <span class="n">seq</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">crashing_worker</span><span class="p">():</span>
+    <span class="n">nc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">connect</span><span class="p">()</span>
+    <span class="n">psub</span> <span class="o">=</span> <span class="k">await</span> <span class="n">nc</span><span class="o">.</span><span class="n">jetstream</span><span class="p">()</span><span class="o">.</span><span class="n">pull_subscribe_bind</span><span class="p">(</span><span class="n">consumer</span><span class="o">=</span><span class="s2">"rt-workers"</span><span class="p">,</span> <span class="n">stream</span><span class="o">=</span><span class="s2">"RT_JOBS"</span><span class="p">)</span>
+    <span class="k">await</span> <span class="n">psub</span><span class="o">.</span><span class="n">fetch</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mi">5</span><span class="p">)</span>
+    <span class="n">os</span><span class="o">.</span><span class="n">_exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>                                 <span class="c1"># no ack, no cleanup: like OOM or segfault</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">until</span><span class="p">(</span><span class="n">check</span><span class="p">):</span>
+    <span class="k">async</span> <span class="k">with</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">timeout</span><span class="p">(</span><span class="mi">20</span><span class="p">):</span>
+        <span class="k">while</span> <span class="ow">not</span> <span class="k">await</span> <span class="n">check</span><span class="p">():</span>
+            <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.1</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">():</span>
+    <span class="n">nc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">connect</span><span class="p">()</span>
+    <span class="n">js</span> <span class="o">=</span> <span class="n">nc</span><span class="o">.</span><span class="n">jetstream</span><span class="p">()</span>
+    <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">reset</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"RT_JOBS"</span><span class="p">,</span> <span class="s2">"RT_DLQ"</span><span class="p">,</span> <span class="s2">"RT_ADV"</span><span class="p">)</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_stream</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">StreamConfig</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"RT_JOBS"</span><span class="p">,</span> <span class="n">subjects</span><span class="o">=</span><span class="p">[</span><span class="s2">"rt.jobs.&gt;"</span><span class="p">],</span>
+                                         <span class="n">retention</span><span class="o">=</span><span class="n">api</span><span class="o">.</span><span class="n">RetentionPolicy</span><span class="o">.</span><span class="n">WORK_QUEUE</span><span class="p">,</span>
+                                         <span class="n">discard</span><span class="o">=</span><span class="n">api</span><span class="o">.</span><span class="n">DiscardPolicy</span><span class="o">.</span><span class="n">NEW</span><span class="p">))</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_stream</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">StreamConfig</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"RT_DLQ"</span><span class="p">,</span> <span class="n">subjects</span><span class="o">=</span><span class="p">[</span><span class="s2">"rt.dlq.&gt;"</span><span class="p">],</span> <span class="n">max_age</span><span class="o">=</span><span class="mi">14</span> <span class="o">*</span> <span class="mi">86400</span><span class="p">))</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_stream</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">StreamConfig</span><span class="p">(</span>
+        <span class="n">name</span><span class="o">=</span><span class="s2">"RT_ADV"</span><span class="p">,</span> <span class="n">max_age</span><span class="o">=</span><span class="mi">7</span> <span class="o">*</span> <span class="mi">86400</span><span class="p">,</span>
+        <span class="n">subjects</span><span class="o">=</span><span class="p">[</span><span class="s2">"$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.RT_JOBS.*"</span><span class="p">]))</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_consumer</span><span class="p">(</span><span class="s2">"RT_JOBS"</span><span class="p">,</span> <span class="n">api</span><span class="o">.</span><span class="n">ConsumerConfig</span><span class="p">(</span>
+        <span class="n">durable_name</span><span class="o">=</span><span class="s2">"rt-workers"</span><span class="p">,</span> <span class="n">ack_wait</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">max_deliver</span><span class="o">=</span><span class="n">MAX_DELIVER</span><span class="p">))</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_consumer</span><span class="p">(</span><span class="s2">"RT_ADV"</span><span class="p">,</span> <span class="n">api</span><span class="o">.</span><span class="n">ConsumerConfig</span><span class="p">(</span><span class="n">durable_name</span><span class="o">=</span><span class="s2">"rt-dlq"</span><span class="p">))</span>
+
+    <span class="c1"># path B first: the worker process dies on every attempt</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">publish</span><span class="p">(</span><span class="s2">"rt.jobs.crash"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"kills the worker"</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">MAX_DELIVER</span><span class="p">):</span>
+        <span class="n">child</span> <span class="o">=</span> <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">create_subprocess_exec</span><span class="p">(</span><span class="n">sys</span><span class="o">.</span><span class="n">executable</span><span class="p">,</span> <span class="vm">__file__</span><span class="p">,</span> <span class="s2">"crash"</span><span class="p">)</span>
+        <span class="k">assert</span> <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">wait_for</span><span class="p">(</span><span class="n">child</span><span class="o">.</span><span class="n">wait</span><span class="p">(),</span> <span class="mi">15</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span>
+
+    <span class="n">fixed</span><span class="p">,</span> <span class="n">done</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span> <span class="p">[]</span>
+
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">handler</span><span class="p">(</span><span class="n">msg</span><span class="p">):</span>
+        <span class="n">name</span> <span class="o">=</span> <span class="n">msg</span><span class="o">.</span><span class="n">subject</span><span class="o">.</span><span class="n">rsplit</span><span class="p">(</span><span class="s2">"."</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[</span><span class="mi">1</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">name</span> <span class="o">==</span> <span class="s2">"poison"</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">fixed</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="n">Poison</span><span class="p">(</span><span class="s2">"unparseable"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">name</span> <span class="o">==</span> <span class="s2">"broken"</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">fixed</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="s2">"dependency down"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">name</span> <span class="o">==</span> <span class="s2">"flaky"</span> <span class="ow">and</span> <span class="n">msg</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">num_delivered</span> <span class="o">&lt;</span> <span class="mi">3</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="s2">"temporary"</span><span class="p">)</span>
+        <span class="n">done</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+
+    <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"flaky"</span><span class="p">,</span> <span class="s2">"broken"</span><span class="p">,</span> <span class="s2">"poison"</span><span class="p">):</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">publish</span><span class="p">(</span><span class="sa">f</span><span class="s2">"rt.jobs.</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"</span><span class="si">{}</span><span class="s2">"</span><span class="p">)</span>
+
+    <span class="n">jobs</span> <span class="o">=</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">pull_subscribe_bind</span><span class="p">(</span><span class="n">consumer</span><span class="o">=</span><span class="s2">"rt-workers"</span><span class="p">,</span> <span class="n">stream</span><span class="o">=</span><span class="s2">"RT_JOBS"</span><span class="p">)</span>
+    <span class="n">advs</span> <span class="o">=</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">pull_subscribe_bind</span><span class="p">(</span><span class="n">consumer</span><span class="o">=</span><span class="s2">"rt-dlq"</span><span class="p">,</span> <span class="n">stream</span><span class="o">=</span><span class="s2">"RT_ADV"</span><span class="p">)</span>
+    <span class="n">stop</span> <span class="o">=</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">Event</span><span class="p">()</span>
+    <span class="k">async</span> <span class="k">with</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">TaskGroup</span><span class="p">()</span> <span class="k">as</span> <span class="n">tg</span><span class="p">:</span>
+        <span class="n">tg</span><span class="o">.</span><span class="n">create_task</span><span class="p">(</span><span class="n">loop</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">jobs</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">m</span><span class="p">:</span> <span class="n">work</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">m</span><span class="p">,</span> <span class="n">handler</span><span class="p">),</span> <span class="n">stop</span><span class="p">))</span>
+        <span class="n">tg</span><span class="o">.</span><span class="n">create_task</span><span class="p">(</span><span class="n">loop</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">advs</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">m</span><span class="p">:</span> <span class="n">forward_advisory</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">m</span><span class="p">),</span> <span class="n">stop</span><span class="p">))</span>
+
+        <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">three_dead_and_queue_empty</span><span class="p">():</span>
+            <span class="k">return</span> <span class="p">((</span><span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">stream_info</span><span class="p">(</span><span class="s2">"RT_DLQ"</span><span class="p">))</span><span class="o">.</span><span class="n">state</span><span class="o">.</span><span class="n">messages</span> <span class="o">==</span> <span class="mi">3</span>
+                    <span class="ow">and</span> <span class="p">(</span><span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">stream_info</span><span class="p">(</span><span class="s2">"RT_JOBS"</span><span class="p">))</span><span class="o">.</span><span class="n">state</span><span class="o">.</span><span class="n">messages</span> <span class="o">==</span> <span class="mi">0</span><span class="p">)</span>
+
+        <span class="k">await</span> <span class="n">until</span><span class="p">(</span><span class="n">three_dead_and_queue_empty</span><span class="p">)</span>
+        <span class="k">assert</span> <span class="n">done</span> <span class="o">==</span> <span class="p">[</span><span class="s2">"flaky"</span><span class="p">],</span> <span class="n">done</span>
+        <span class="n">fixed</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="k">await</span> <span class="n">redrive</span><span class="p">(</span><span class="n">js</span><span class="p">)</span>
+
+        <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">reprocessed</span><span class="p">():</span>
+            <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="n">done</span><span class="p">)</span> <span class="o">==</span> <span class="mi">4</span>
+
+        <span class="k">await</span> <span class="n">until</span><span class="p">(</span><span class="n">reprocessed</span><span class="p">)</span>
+        <span class="n">stop</span><span class="o">.</span><span class="n">set</span><span class="p">()</span>
+    <span class="k">assert</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">done</span><span class="p">)</span> <span class="o">==</span> <span class="p">[</span><span class="s2">"broken"</span><span class="p">,</span> <span class="s2">"crash"</span><span class="p">,</span> <span class="s2">"flaky"</span><span class="p">,</span> <span class="s2">"poison"</span><span class="p">],</span> <span class="n">done</span>
+    <span class="k">assert</span> <span class="p">(</span><span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">stream_info</span><span class="p">(</span><span class="s2">"RT_DLQ"</span><span class="p">))</span><span class="o">.</span><span class="n">state</span><span class="o">.</span><span class="n">messages</span> <span class="o">==</span> <span class="mi">0</span>
+    <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">close</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">jobs</span><span class="p">,</span> <span class="n">advs</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">"OK"</span><span class="p">)</span>
+
+
+<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">"__main__"</span><span class="p">:</span>
+    <span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">crashing_worker</span><span class="p">()</span> <span class="k">if</span> <span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span> <span class="o">==</span> <span class="p">[</span><span class="s2">"crash"</span><span class="p">]</span> <span class="k">else</span> <span class="n">main</span><span class="p">())</span></code></pre></figure>
+<h2 id="3-event-fan-out-to-independent-services">3. Event fan-out to independent services</h2>
+<figure class="code"><pre class="diagram"><code>orders.&lt;id&gt;.&lt;event&gt; --&gt; FAN_ORDERS (limits) --+--&gt; consumer billing   (*.paid)  --&gt; billing x2 (share)
+                                              +--&gt; consumer shipping  (*.paid)  --&gt; shipping
+                                              '--&gt; consumer audit     (all)     --&gt; audit</code></pre></figure>
+<ul>
+<li>MUST give each <strong>service</strong> its own durable; instances of one service share it.</li>
+<li>MUST NOT use a work-queue stream for fan-out (overlapping consumers are refused).</li>
+<li>Each service fails, retries and lags independently. A service added later can read history (<code>DeliverPolicy.ALL</code>) or only new events (<code>NEW</code>).</li>
+<li>Producers publish facts (<code>...paid</code>), not commands naming a recipient.</li>
+</ul>
+<figure class="code long"><figcaption>Python</figcaption><pre class="hl"><code><span class="c1"># file: fanout.py</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js</span><span class="w"> </span><span class="kn">import</span> <span class="n">api</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">natsutil</span>
+
+<span class="n">SERVICES</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"billing"</span><span class="p">:</span> <span class="s2">"fan.orders.*.paid"</span><span class="p">,</span> <span class="s2">"shipping"</span><span class="p">:</span> <span class="s2">"fan.orders.*.paid"</span><span class="p">,</span>
+            <span class="s2">"audit"</span><span class="p">:</span> <span class="s2">"fan.orders.&gt;"</span><span class="p">}</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">instance</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">js</span><span class="p">,</span> <span class="n">durable</span><span class="p">,</span> <span class="n">seen</span><span class="p">:</span> <span class="nb">list</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Run until this service has nothing left."""</span>
+    <span class="n">psub</span> <span class="o">=</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">pull_subscribe_bind</span><span class="p">(</span><span class="n">consumer</span><span class="o">=</span><span class="n">durable</span><span class="p">,</span> <span class="n">stream</span><span class="o">=</span><span class="s2">"FAN_ORDERS"</span><span class="p">)</span>
+    <span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
+        <span class="n">msg</span> <span class="o">=</span> <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">next_msg</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">psub</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mf">0.5</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">msg</span><span class="p">:</span>
+            <span class="n">seen</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">msg</span><span class="o">.</span><span class="n">subject</span><span class="p">)</span>
+            <span class="k">await</span> <span class="n">msg</span><span class="o">.</span><span class="n">ack_sync</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+            <span class="k">continue</span>
+        <span class="n">info</span> <span class="o">=</span> <span class="k">await</span> <span class="n">psub</span><span class="o">.</span><span class="n">consumer_info</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">info</span><span class="o">.</span><span class="n">num_pending</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">info</span><span class="o">.</span><span class="n">num_ack_pending</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">break</span>
+    <span class="k">await</span> <span class="n">psub</span><span class="o">.</span><span class="n">unsubscribe</span><span class="p">()</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">():</span>
+    <span class="n">nc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">connect</span><span class="p">()</span>
+    <span class="n">js</span> <span class="o">=</span> <span class="n">nc</span><span class="o">.</span><span class="n">jetstream</span><span class="p">()</span>
+    <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">reset</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"FAN_ORDERS"</span><span class="p">)</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_stream</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">StreamConfig</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"FAN_ORDERS"</span><span class="p">,</span> <span class="n">subjects</span><span class="o">=</span><span class="p">[</span><span class="s2">"fan.orders.&gt;"</span><span class="p">],</span>
+                                         <span class="n">max_age</span><span class="o">=</span><span class="mi">30</span> <span class="o">*</span> <span class="mi">86400</span><span class="p">))</span>
+    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">subject</span> <span class="ow">in</span> <span class="n">SERVICES</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_consumer</span><span class="p">(</span><span class="s2">"FAN_ORDERS"</span><span class="p">,</span> <span class="n">api</span><span class="o">.</span><span class="n">ConsumerConfig</span><span class="p">(</span>
+            <span class="n">durable_name</span><span class="o">=</span><span class="n">name</span><span class="p">,</span> <span class="n">filter_subject</span><span class="o">=</span><span class="n">subject</span><span class="p">,</span> <span class="n">max_deliver</span><span class="o">=</span><span class="mi">5</span><span class="p">))</span>
+
+    <span class="k">for</span> <span class="n">order</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">6</span><span class="p">):</span>
+        <span class="k">for</span> <span class="n">event</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"created"</span><span class="p">,</span> <span class="s2">"paid"</span><span class="p">):</span>
+            <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">publish_once</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"fan.orders.</span><span class="si">{</span><span class="n">order</span><span class="si">}</span><span class="s2">.</span><span class="si">{</span><span class="n">event</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"</span><span class="si">{}</span><span class="s2">"</span><span class="p">,</span>
+                                        <span class="sa">f</span><span class="s2">"order-</span><span class="si">{</span><span class="n">order</span><span class="si">}</span><span class="s2">-</span><span class="si">{</span><span class="n">event</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+
+    <span class="n">b1</span><span class="p">,</span> <span class="n">b2</span><span class="p">,</span> <span class="n">shipping</span><span class="p">,</span> <span class="n">audit</span><span class="p">,</span> <span class="n">late</span> <span class="o">=</span> <span class="p">[],</span> <span class="p">[],</span> <span class="p">[],</span> <span class="p">[],</span> <span class="p">[]</span>
+    <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="n">instance</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">js</span><span class="p">,</span> <span class="s2">"billing"</span><span class="p">,</span> <span class="n">b1</span><span class="p">),</span> <span class="n">instance</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">js</span><span class="p">,</span> <span class="s2">"billing"</span><span class="p">,</span> <span class="n">b2</span><span class="p">),</span>
+                         <span class="n">instance</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">js</span><span class="p">,</span> <span class="s2">"shipping"</span><span class="p">,</span> <span class="n">shipping</span><span class="p">),</span> <span class="n">instance</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">js</span><span class="p">,</span> <span class="s2">"audit"</span><span class="p">,</span> <span class="n">audit</span><span class="p">))</span>
+    <span class="k">assert</span> <span class="nb">len</span><span class="p">(</span><span class="n">b1</span><span class="p">)</span> <span class="o">+</span> <span class="nb">len</span><span class="p">(</span><span class="n">b2</span><span class="p">)</span> <span class="o">==</span> <span class="mi">5</span> <span class="ow">and</span> <span class="ow">not</span> <span class="nb">set</span><span class="p">(</span><span class="n">b1</span><span class="p">)</span> <span class="o">&amp;</span> <span class="nb">set</span><span class="p">(</span><span class="n">b2</span><span class="p">)</span>
+    <span class="k">assert</span> <span class="nb">len</span><span class="p">(</span><span class="n">shipping</span><span class="p">)</span> <span class="o">==</span> <span class="mi">5</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">audit</span><span class="p">)</span> <span class="o">==</span> <span class="mi">10</span>
+
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_consumer</span><span class="p">(</span><span class="s2">"FAN_ORDERS"</span><span class="p">,</span> <span class="n">api</span><span class="o">.</span><span class="n">ConsumerConfig</span><span class="p">(</span><span class="n">durable_name</span><span class="o">=</span><span class="s2">"analytics"</span><span class="p">))</span>
+    <span class="k">await</span> <span class="n">instance</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">js</span><span class="p">,</span> <span class="s2">"analytics"</span><span class="p">,</span> <span class="n">late</span><span class="p">)</span>          <span class="c1"># new service, full history</span>
+    <span class="k">assert</span> <span class="n">late</span> <span class="o">==</span> <span class="n">audit</span>
+    <span class="k">await</span> <span class="n">nc</span><span class="o">.</span><span class="n">drain</span><span class="p">()</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">"OK"</span><span class="p">)</span>
+
+
+<span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span></code></pre></figure>
+<h2 id="4-idempotent-processing">4. Idempotent processing</h2>
+<p>Redelivery and producer duplicates are normal (<a href="04-jetstream-concepts.html">04</a>, section 8). Make the <strong>effect</strong> happen once.</p>
+<table>
+<thead>
+<tr>
+<th>Effect</th>
+<th>Technique</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Rows in your database</td>
+<td>record the event id <strong>in the same transaction</strong> as the change</td>
+</tr>
+<tr>
+<td>&quot;Set X to V&quot;</td>
+<td>naturally idempotent; add a version check against stale replays</td>
+</tr>
+<tr>
+<td>External API</td>
+<td>send the event id as the API's idempotency key</td>
+</tr>
+<tr>
+<td>External action without such a key</td>
+<td>duplicates are possible; say so in the design</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>MUST take the id from the business event (in the payload), not from the consumer sequence.</li>
+<li>MUST NOT &quot;check, then act, then record&quot; as separate steps: two deliveries can both pass the check, and a crash can fall between them. A KV marker has the same gap, as it is not atomic with your effect.</li>
+<li>MUST keep processed ids at least as long as redelivery or replay can happen.</li>
+</ul>
+<figure class="code long"><figcaption>Python</figcaption><pre class="hl"><code><span class="c1"># file: idempotent.py</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">sqlite3</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js</span><span class="w"> </span><span class="kn">import</span> <span class="n">api</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">natsutil</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">apply</span><span class="p">(</span><span class="n">db</span><span class="p">,</span> <span class="n">event</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""True if applied now, False if seen before. One transaction."""</span>
+    <span class="k">with</span> <span class="n">db</span><span class="p">:</span>
+        <span class="n">new</span> <span class="o">=</span> <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">"INSERT OR IGNORE INTO processed VALUES (?)"</span><span class="p">,</span> <span class="p">(</span><span class="n">event</span><span class="p">[</span><span class="s2">"id"</span><span class="p">],))</span><span class="o">.</span><span class="n">rowcount</span>
+        <span class="k">if</span> <span class="n">new</span><span class="p">:</span>
+            <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">"INSERT INTO balance VALUES (?, ?) ON CONFLICT(account) "</span>
+                       <span class="s2">"DO UPDATE SET total = total + excluded.total"</span><span class="p">,</span>
+                       <span class="p">(</span><span class="n">event</span><span class="p">[</span><span class="s2">"account"</span><span class="p">],</span> <span class="n">event</span><span class="p">[</span><span class="s2">"amount"</span><span class="p">]))</span>
+    <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span><span class="n">new</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">():</span>
+    <span class="n">db</span> <span class="o">=</span> <span class="n">sqlite3</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="s2">":memory:"</span><span class="p">)</span>            <span class="c1"># blocking calls: use a thread for slow queries</span>
+    <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">"CREATE TABLE processed (id TEXT PRIMARY KEY)"</span><span class="p">)</span>
+    <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">"CREATE TABLE balance (account TEXT PRIMARY KEY, total INTEGER)"</span><span class="p">)</span>
+    <span class="n">nc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">connect</span><span class="p">()</span>
+    <span class="n">js</span> <span class="o">=</span> <span class="n">nc</span><span class="o">.</span><span class="n">jetstream</span><span class="p">()</span>
+    <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">reset</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"IDEM"</span><span class="p">)</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_stream</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">StreamConfig</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"IDEM"</span><span class="p">,</span> <span class="n">subjects</span><span class="o">=</span><span class="p">[</span><span class="s2">"idem.&gt;"</span><span class="p">]))</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_consumer</span><span class="p">(</span><span class="s2">"IDEM"</span><span class="p">,</span> <span class="n">api</span><span class="o">.</span><span class="n">ConsumerConfig</span><span class="p">(</span><span class="n">durable_name</span><span class="o">=</span><span class="s2">"ledger"</span><span class="p">,</span> <span class="n">ack_wait</span><span class="o">=</span><span class="mi">1</span><span class="p">))</span>
+    <span class="n">e1</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"id"</span><span class="p">:</span> <span class="s2">"pay-1"</span><span class="p">,</span> <span class="s2">"account"</span><span class="p">:</span> <span class="s2">"a"</span><span class="p">,</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="mi">10</span><span class="p">}</span>
+    <span class="n">e2</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"id"</span><span class="p">:</span> <span class="s2">"pay-2"</span><span class="p">,</span> <span class="s2">"account"</span><span class="p">:</span> <span class="s2">"a"</span><span class="p">,</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="mi">20</span><span class="p">}</span>
+    <span class="c1"># the third publish is a producer duplicate that broker dedup does not catch</span>
+    <span class="k">for</span> <span class="n">msg_id</span><span class="p">,</span> <span class="n">event</span> <span class="ow">in</span> <span class="p">((</span><span class="s2">"m1"</span><span class="p">,</span> <span class="n">e1</span><span class="p">),</span> <span class="p">(</span><span class="s2">"m2"</span><span class="p">,</span> <span class="n">e2</span><span class="p">),</span> <span class="p">(</span><span class="s2">"m3"</span><span class="p">,</span> <span class="n">e1</span><span class="p">)):</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">publish</span><span class="p">(</span><span class="s2">"idem.pay"</span><span class="p">,</span> <span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">event</span><span class="p">)</span><span class="o">.</span><span class="n">encode</span><span class="p">(),</span> <span class="n">headers</span><span class="o">=</span><span class="p">{</span><span class="s2">"Nats-Msg-Id"</span><span class="p">:</span> <span class="n">msg_id</span><span class="p">})</span>
+
+    <span class="n">psub</span> <span class="o">=</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">pull_subscribe_bind</span><span class="p">(</span><span class="n">consumer</span><span class="o">=</span><span class="s2">"ledger"</span><span class="p">,</span> <span class="n">stream</span><span class="o">=</span><span class="s2">"IDEM"</span><span class="p">)</span>
+    <span class="n">log</span><span class="p">,</span> <span class="n">lost_ack</span> <span class="o">=</span> <span class="p">[],</span> <span class="kc">True</span>
+    <span class="k">async</span> <span class="k">with</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">timeout</span><span class="p">(</span><span class="mi">20</span><span class="p">):</span>
+        <span class="k">while</span> <span class="nb">len</span><span class="p">(</span><span class="n">log</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">4</span><span class="p">:</span>
+            <span class="n">msg</span> <span class="o">=</span> <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">next_msg</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">psub</span><span class="p">)</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">msg</span><span class="p">:</span>
+                <span class="k">continue</span>
+            <span class="n">event</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">msg</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+            <span class="n">log</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">event</span><span class="p">[</span><span class="s2">"id"</span><span class="p">],</span> <span class="n">apply</span><span class="p">(</span><span class="n">db</span><span class="p">,</span> <span class="n">event</span><span class="p">)))</span>
+            <span class="k">if</span> <span class="n">event</span><span class="p">[</span><span class="s2">"id"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"pay-2"</span> <span class="ow">and</span> <span class="n">lost_ack</span><span class="p">:</span>
+                <span class="n">lost_ack</span> <span class="o">=</span> <span class="kc">False</span>                <span class="c1"># simulate a crash after commit, before ack</span>
+                <span class="k">continue</span>
+            <span class="k">await</span> <span class="n">msg</span><span class="o">.</span><span class="n">ack_sync</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+    <span class="k">assert</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">log</span><span class="p">)</span> <span class="o">==</span> <span class="p">[(</span><span class="s2">"pay-1"</span><span class="p">,</span> <span class="kc">False</span><span class="p">),</span> <span class="p">(</span><span class="s2">"pay-1"</span><span class="p">,</span> <span class="kc">True</span><span class="p">),</span>
+                           <span class="p">(</span><span class="s2">"pay-2"</span><span class="p">,</span> <span class="kc">False</span><span class="p">),</span> <span class="p">(</span><span class="s2">"pay-2"</span><span class="p">,</span> <span class="kc">True</span><span class="p">)],</span> <span class="n">log</span>
+    <span class="k">assert</span> <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">"SELECT total FROM balance"</span><span class="p">)</span><span class="o">.</span><span class="n">fetchone</span><span class="p">()</span> <span class="o">==</span> <span class="p">(</span><span class="mi">30</span><span class="p">,)</span>
+    <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">close</span><span class="p">(</span><span class="n">nc</span><span class="p">,</span> <span class="n">psub</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">"OK"</span><span class="p">)</span>
+
+
+<span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span></code></pre></figure>
+<h2 id="5-replay-and-rebuild-a-projection">5. Replay and rebuild a projection</h2>
+<p>A <strong>projection</strong> is state computed from events (totals, search index, cache). If the log is kept, you can delete the state and compute it again.</p>
+<ul>
+<li>Requires <strong>limits</strong> retention with limits long enough to hold all history. Check <code>state.first_seq</code>: if old events are gone, start from a snapshot.</li>
+<li>Use an ordered consumer: in order, no acks, nothing to clean up.</li>
+<li>MUST save the last applied stream sequence <strong>atomically with</strong> the projection; resume at <code>+1</code>.</li>
+<li>MUST decide &quot;caught up&quot; explicitly (a target sequence), not by waiting for silence.</li>
+<li>MUST NOT repeat external side effects (emails, payments) during replay.</li>
+<li>Start by sequence, not by time (2.17.0 ordered-consumer bug, <a href="06-jetstream-consumers.html">06</a>).</li>
+</ul>
+<figure class="code long"><figcaption>Python</figcaption><pre class="hl"><code><span class="c1"># file: replay.py</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js</span><span class="w"> </span><span class="kn">import</span> <span class="n">api</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js.errors</span><span class="w"> </span><span class="kn">import</span> <span class="n">NotFoundError</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">natsutil</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">project</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">totals</span><span class="p">:</span> <span class="nb">dict</span><span class="p">,</span> <span class="n">checkpoint</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Apply events after `checkpoint` up to the current end. Returns new checkpoint."""</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">target</span> <span class="o">=</span> <span class="p">(</span><span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">get_last_msg</span><span class="p">(</span><span class="s2">"LEDGER"</span><span class="p">,</span> <span class="s2">"ledger.&gt;"</span><span class="p">))</span><span class="o">.</span><span class="n">seq</span>
+    <span class="k">except</span> <span class="n">NotFoundError</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">checkpoint</span>                       <span class="c1"># empty stream</span>
+    <span class="k">if</span> <span class="n">target</span> <span class="o">&lt;=</span> <span class="n">checkpoint</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">checkpoint</span>
+    <span class="n">sub</span> <span class="o">=</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">subscribe</span><span class="p">(</span><span class="s2">"ledger.&gt;"</span><span class="p">,</span> <span class="n">stream</span><span class="o">=</span><span class="s2">"LEDGER"</span><span class="p">,</span> <span class="n">ordered_consumer</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+                             <span class="n">config</span><span class="o">=</span><span class="n">api</span><span class="o">.</span><span class="n">ConsumerConfig</span><span class="p">(</span>
+                                 <span class="n">deliver_policy</span><span class="o">=</span><span class="n">api</span><span class="o">.</span><span class="n">DeliverPolicy</span><span class="o">.</span><span class="n">BY_START_SEQUENCE</span><span class="p">,</span>
+                                 <span class="n">opt_start_seq</span><span class="o">=</span><span class="n">checkpoint</span> <span class="o">+</span> <span class="mi">1</span><span class="p">))</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">while</span> <span class="n">checkpoint</span> <span class="o">&lt;</span> <span class="n">target</span><span class="p">:</span>
+            <span class="n">msg</span> <span class="o">=</span> <span class="k">await</span> <span class="n">sub</span><span class="o">.</span><span class="n">next_msg</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="mi">5</span><span class="p">)</span>
+            <span class="n">account</span> <span class="o">=</span> <span class="n">msg</span><span class="o">.</span><span class="n">subject</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"."</span><span class="p">)[</span><span class="mi">1</span><span class="p">]</span>
+            <span class="n">totals</span><span class="p">[</span><span class="n">account</span><span class="p">]</span> <span class="o">=</span> <span class="n">totals</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">account</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="o">+</span> <span class="nb">int</span><span class="p">(</span><span class="n">msg</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+            <span class="n">checkpoint</span> <span class="o">=</span> <span class="n">msg</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">sequence</span><span class="o">.</span><span class="n">stream</span>
+    <span class="k">finally</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">sub</span><span class="o">.</span><span class="n">unsubscribe</span><span class="p">()</span>
+    <span class="k">return</span> <span class="n">checkpoint</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">():</span>
+    <span class="n">nc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">connect</span><span class="p">()</span>
+    <span class="n">js</span> <span class="o">=</span> <span class="n">nc</span><span class="o">.</span><span class="n">jetstream</span><span class="p">()</span>
+    <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">reset</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"LEDGER"</span><span class="p">)</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_stream</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">StreamConfig</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"LEDGER"</span><span class="p">,</span> <span class="n">subjects</span><span class="o">=</span><span class="p">[</span><span class="s2">"ledger.&gt;"</span><span class="p">]))</span>
+    <span class="k">assert</span> <span class="k">await</span> <span class="n">project</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="p">{})</span> <span class="o">==</span> <span class="mi">0</span>
+
+    <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">200</span><span class="p">):</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">publish</span><span class="p">(</span><span class="sa">f</span><span class="s2">"ledger.</span><span class="si">{</span><span class="s1">'ab'</span><span class="p">[</span><span class="n">i</span><span class="w"> </span><span class="o">%</span><span class="w"> </span><span class="mi">2</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"1"</span><span class="p">)</span>
+    <span class="n">live</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="n">checkpoint</span> <span class="o">=</span> <span class="k">await</span> <span class="n">project</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">live</span><span class="p">)</span>
+    <span class="k">assert</span> <span class="n">live</span> <span class="o">==</span> <span class="p">{</span><span class="s2">"a"</span><span class="p">:</span> <span class="mi">100</span><span class="p">,</span> <span class="s2">"b"</span><span class="p">:</span> <span class="mi">100</span><span class="p">}</span>
+
+    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">10</span><span class="p">):</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">publish</span><span class="p">(</span><span class="s2">"ledger.a"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"5"</span><span class="p">)</span>
+    <span class="n">checkpoint</span> <span class="o">=</span> <span class="k">await</span> <span class="n">project</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">live</span><span class="p">,</span> <span class="n">checkpoint</span><span class="p">)</span>         <span class="c1"># incremental</span>
+    <span class="n">rebuilt</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">assert</span> <span class="k">await</span> <span class="n">project</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">rebuilt</span><span class="p">)</span> <span class="o">==</span> <span class="n">checkpoint</span>          <span class="c1"># from scratch</span>
+    <span class="k">assert</span> <span class="n">rebuilt</span> <span class="o">==</span> <span class="n">live</span> <span class="o">==</span> <span class="p">{</span><span class="s2">"a"</span><span class="p">:</span> <span class="mi">150</span><span class="p">,</span> <span class="s2">"b"</span><span class="p">:</span> <span class="mi">100</span><span class="p">}</span>
+    <span class="k">await</span> <span class="n">nc</span><span class="o">.</span><span class="n">drain</span><span class="p">()</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">"OK"</span><span class="p">)</span>
+
+
+<span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span></code></pre></figure>
+<h2 id="6-outbox-reliable-publish">6. Outbox: reliable publish</h2>
+<p>Writing to your database and publishing are two systems; a crash between them leaves one without the other. The <strong>outbox</strong> writes the event into your own database in the same transaction, and a relay publishes it afterwards.</p>
+<figure class="code"><pre class="diagram"><code>request --&gt; BEGIN; insert order; insert outbox row; COMMIT
+relay   --&gt; read unsent rows --&gt; js.publish(Nats-Msg-Id = row's id) --&gt; PubAck --&gt; mark sent
+                                        crash here ^ : resent later, dropped as duplicate</code></pre></figure>
+<ul>
+<li>MUST mark a row sent only after the PubAck.</li>
+<li>MUST use a stable id stored in the row. Dedup covers only <code>duplicate_window</code>; a relay that can be down longer relies on idempotent consumers (pattern 4).</li>
+<li>Run <strong>one</strong> relay per outbox if order matters; stop at the first failure.</li>
+<li>Keeping sent rows for a while also lets you resend if the server lost acknowledged data (<a href="04-jetstream-concepts.html">04</a>, section 9).</li>
+</ul>
+<figure class="code long"><figcaption>Python</figcaption><pre class="hl"><code><span class="c1"># file: outbox.py</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">sqlite3</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tempfile</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js</span><span class="w"> </span><span class="kn">import</span> <span class="n">api</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js.errors</span><span class="w"> </span><span class="kn">import</span> <span class="n">NoStreamResponseError</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">natsutil</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Crash</span><span class="p">(</span><span class="ne">Exception</span><span class="p">):</span>
+    <span class="k">pass</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">place_order</span><span class="p">(</span><span class="n">db</span><span class="p">,</span> <span class="n">order_id</span><span class="p">,</span> <span class="n">total</span><span class="p">):</span>
+    <span class="k">with</span> <span class="n">db</span><span class="p">:</span>                                    <span class="c1"># one transaction: both rows or neither</span>
+        <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">"INSERT INTO orders VALUES (?, ?)"</span><span class="p">,</span> <span class="p">(</span><span class="n">order_id</span><span class="p">,</span> <span class="n">total</span><span class="p">))</span>
+        <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">"INSERT INTO outbox (msg_id, subject, payload) VALUES (?, ?, ?)"</span><span class="p">,</span>
+                   <span class="p">(</span><span class="sa">f</span><span class="s2">"order-</span><span class="si">{</span><span class="n">order_id</span><span class="si">}</span><span class="s2">-created"</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"ob.orders.</span><span class="si">{</span><span class="n">order_id</span><span class="si">}</span><span class="s2">.created"</span><span class="p">,</span>
+                    <span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span><span class="s2">"order"</span><span class="p">:</span> <span class="n">order_id</span><span class="p">,</span> <span class="s2">"total"</span><span class="p">:</span> <span class="n">total</span><span class="p">})))</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">unsent</span><span class="p">(</span><span class="n">db</span><span class="p">):</span>
+    <span class="k">return</span> <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">"SELECT id, msg_id, subject, payload FROM outbox "</span>
+                      <span class="s2">"WHERE seq IS NULL ORDER BY id"</span><span class="p">)</span><span class="o">.</span><span class="n">fetchall</span><span class="p">()</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">relay</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">db</span><span class="p">,</span> <span class="n">crash_after_publish</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+    <span class="n">acks</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">row_id</span><span class="p">,</span> <span class="n">msg_id</span><span class="p">,</span> <span class="n">subject</span><span class="p">,</span> <span class="n">payload</span> <span class="ow">in</span> <span class="n">unsent</span><span class="p">(</span><span class="n">db</span><span class="p">):</span>
+        <span class="n">ack</span> <span class="o">=</span> <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">publish_once</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">subject</span><span class="p">,</span> <span class="n">payload</span><span class="o">.</span><span class="n">encode</span><span class="p">(),</span> <span class="n">msg_id</span><span class="p">,</span> <span class="n">attempts</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">crash_after_publish</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="n">Crash</span>
+        <span class="k">with</span> <span class="n">db</span><span class="p">:</span>
+            <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">"UPDATE outbox SET seq = ? WHERE id = ?"</span><span class="p">,</span> <span class="p">(</span><span class="n">ack</span><span class="o">.</span><span class="n">seq</span><span class="p">,</span> <span class="n">row_id</span><span class="p">))</span>
+        <span class="n">acks</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">ack</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">acks</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">():</span>
+    <span class="n">nc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">connect</span><span class="p">()</span>
+    <span class="n">js</span> <span class="o">=</span> <span class="n">nc</span><span class="o">.</span><span class="n">jetstream</span><span class="p">()</span>
+    <span class="k">await</span> <span class="n">natsutil</span><span class="o">.</span><span class="n">reset</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="s2">"OUTBOX"</span><span class="p">)</span>
+    <span class="k">with</span> <span class="n">tempfile</span><span class="o">.</span><span class="n">TemporaryDirectory</span><span class="p">()</span> <span class="k">as</span> <span class="n">tmp</span><span class="p">:</span>
+        <span class="n">db</span> <span class="o">=</span> <span class="n">sqlite3</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">tmp</span><span class="p">,</span> <span class="s2">"app.db"</span><span class="p">))</span>
+        <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">"CREATE TABLE orders (id INTEGER PRIMARY KEY, total INTEGER)"</span><span class="p">)</span>
+        <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">"CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, "</span>
+                   <span class="s2">"msg_id TEXT UNIQUE, subject TEXT, payload TEXT, seq INTEGER)"</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">order_id</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">):</span>
+            <span class="n">place_order</span><span class="p">(</span><span class="n">db</span><span class="p">,</span> <span class="n">order_id</span><span class="p">,</span> <span class="n">order_id</span> <span class="o">*</span> <span class="mi">10</span><span class="p">)</span>
+
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">await</span> <span class="n">relay</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">db</span><span class="p">)</span>                 <span class="c1"># broker side unavailable (no stream yet)</span>
+        <span class="k">except</span> <span class="n">NoStreamResponseError</span><span class="p">:</span>
+            <span class="k">pass</span>
+        <span class="k">assert</span> <span class="nb">len</span><span class="p">(</span><span class="n">unsent</span><span class="p">(</span><span class="n">db</span><span class="p">))</span> <span class="o">==</span> <span class="mi">3</span>             <span class="c1"># nothing lost</span>
+
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_stream</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">StreamConfig</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"OUTBOX"</span><span class="p">,</span> <span class="n">subjects</span><span class="o">=</span><span class="p">[</span><span class="s2">"ob.&gt;"</span><span class="p">],</span>
+                                             <span class="n">duplicate_window</span><span class="o">=</span><span class="mi">3600</span><span class="p">))</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">await</span> <span class="n">relay</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">db</span><span class="p">,</span> <span class="n">crash_after_publish</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="k">except</span> <span class="n">Crash</span><span class="p">:</span>
+            <span class="k">pass</span>
+        <span class="k">assert</span> <span class="nb">len</span><span class="p">(</span><span class="n">unsent</span><span class="p">(</span><span class="n">db</span><span class="p">))</span> <span class="o">==</span> <span class="mi">3</span>
+        <span class="k">assert</span> <span class="p">(</span><span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">stream_info</span><span class="p">(</span><span class="s2">"OUTBOX"</span><span class="p">))</span><span class="o">.</span><span class="n">state</span><span class="o">.</span><span class="n">messages</span> <span class="o">==</span> <span class="mi">1</span>
+
+        <span class="n">acks</span> <span class="o">=</span> <span class="k">await</span> <span class="n">relay</span><span class="p">(</span><span class="n">js</span><span class="p">,</span> <span class="n">db</span><span class="p">)</span>              <span class="c1"># restart</span>
+        <span class="k">assert</span> <span class="p">[</span><span class="nb">bool</span><span class="p">(</span><span class="n">a</span><span class="o">.</span><span class="n">duplicate</span><span class="p">)</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">acks</span><span class="p">]</span> <span class="o">==</span> <span class="p">[</span><span class="kc">True</span><span class="p">,</span> <span class="kc">False</span><span class="p">,</span> <span class="kc">False</span><span class="p">]</span>
+        <span class="k">assert</span> <span class="p">(</span><span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">stream_info</span><span class="p">(</span><span class="s2">"OUTBOX"</span><span class="p">))</span><span class="o">.</span><span class="n">state</span><span class="o">.</span><span class="n">messages</span> <span class="o">==</span> <span class="mi">3</span>
+        <span class="k">assert</span> <span class="n">unsent</span><span class="p">(</span><span class="n">db</span><span class="p">)</span> <span class="o">==</span> <span class="p">[]</span>
+        <span class="n">db</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
+    <span class="k">await</span> <span class="n">nc</span><span class="o">.</span><span class="n">drain</span><span class="p">()</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">"OK"</span><span class="p">)</span>
+
+
+<span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span></code></pre></figure>
+<h2 id="sources">Sources</h2>
+<ul>
+<li>https://docs.nats.io/learn/jetstream/acknowledgment</li>
+<li>https://docs.nats.io/learn/monitoring/advisories-and-events</li>
+<li>https://docs.nats.io/reference/jetstream/api/headers</li>
+<li>https://docs.nats.io/learn/jetstream/ordered-consumer</li>
+<li>https://docs.nats.io/nats-concepts/jetstream/consumers</li>
+<li>https://docs.nats.io/nats-concepts/jetstream/obj_store</li>
+<li>https://github.com/nats-io/nats.py/issues/1113</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in nats/.</footer>
+</body>
+</html>

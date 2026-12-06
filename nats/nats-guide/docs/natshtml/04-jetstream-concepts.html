@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JetStream concepts</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="01-server-and-security.html">01 Server &amp; Security</a><a href="02-core-nats.html">02 Core NATS</a><a href="03-python-client.html">03 Python</a><a href="04-jetstream-concepts.html" aria-current="page">04 JS Concepts</a><a href="05-jetstream-streams-and-publishing.html">05 Streams</a><a href="06-jetstream-consumers.html">06 Consumers</a><a href="07-jetstream-patterns.html">07 Patterns</a><a href="08-kv-objectstore-services.html">08 KV &amp; Services</a><a href="09-typescript.html">09 TypeScript</a><a href="10-testing-and-operations.html">10 Testing &amp; Ops</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="jetstream-concepts">JetStream concepts</h1>
+<p>Checked 2026-12-05: nats-server 2.15.3 (single node), nats-py 2.17.0, Python 3.11+. Nothing here was tested on a cluster. Read this before writing JetStream code. Siblings: <a href="index.html">INDEX</a>, <a href="01-server-and-security.html">server and security</a>, <a href="02-core-nats.html">core NATS</a>, <a href="03-python-client.html">Python client</a>, <a href="05-jetstream-streams-and-publishing.html">streams and publishing</a>, <a href="06-jetstream-consumers.html">consumers</a>, <a href="07-jetstream-patterns.html">patterns</a>, <a href="08-kv-objectstore-services.html">KV, Object Store, services</a>, <a href="10-testing-and-operations.html">testing and operations</a>.</p>
+<h2 id="1-core-nats-vs-jetstream">1. Core NATS vs JetStream</h2>
+<p><strong>Core NATS</strong> is a live message router. A published message goes to the subscribers connected <em>now</em>. Nothing is stored; if nobody listens, or a subscriber crashes mid-message, it is gone (at-most-once).</p>
+<p><strong>JetStream</strong> is the persistence layer inside the same server (<code>nats-server -js</code>). A <strong>stream</strong> records messages published to chosen subjects; <strong>consumers</strong> read them back, track progress and redeliver what was not acknowledged. It exists so that publisher and reader need not be alive at the same time and a crash does not lose work.</p>
+<figure class="code"><pre class="diagram"><code>core:       pub --&gt; server --&gt; whoever is subscribed right now            (no memory)
+
+JetStream:  pub --&gt; server --&gt; STREAM (stored log) &lt;-- CONSUMER (cursor) &lt;-- worker
+            pub &lt;-- PubAck                           worker --&gt; ack</code></pre></figure>
+<table>
+<thead>
+<tr>
+<th>Need</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Request/reply (RPC) with a caller waiting</td>
+<td>core request/reply</td>
+</tr>
+<tr>
+<td>Live telemetry where the next value replaces a lost one</td>
+<td>core pub/sub</td>
+</tr>
+<tr>
+<td>Work that must happen even if workers are down</td>
+<td>JetStream, work-queue stream</td>
+</tr>
+<tr>
+<td>Events several services must each receive, including after downtime</td>
+<td>JetStream, one durable consumer per service</td>
+</tr>
+<tr>
+<td>History, audit, replay</td>
+<td>JetStream, limits retention</td>
+</tr>
+<tr>
+<td>Latest value per key</td>
+<td>KV (<a href="08-kv-objectstore-services.html">08</a>, built on streams)</td>
+</tr>
+<tr>
+<td>Large blobs</td>
+<td>Object Store (<a href="08-kv-objectstore-services.html">08</a>); pass a reference in the message</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>MUST NOT use JetStream for plain request/reply: a stored request outlives the caller that gave up.</li>
+<li>MUST publish to streams with <code>js.publish</code>, not <code>nc.publish</code>. Core publish <em>is</em> stored if the subject matches, but returns no ack, so rejections and losses are silent.</li>
+</ul>
+<h2 id="2-mental-model">2. Mental model</h2>
+<p>Three server-side objects. Keep them separate in your head.</p>
+<figure class="code"><pre class="diagram"><code>                  STREAM "ORDERS"   subjects: orders.&gt;          (the data)
+   publish        +----+----+----+----+----+----+
+  -------------&gt;  | 1  | 2  | 3  | 4  | 5  | 6  |  append only, numbered
+                  +----+----+----+----+----+----+
+                        ^                   ^
+          CONSUMER "billing"      CONSUMER "email"              (cursors + ack state)
+          filter orders.*.paid    filter orders.&gt;
+              |         |                |
+          worker A   worker B         worker C                  (your processes)
+          (A and B SHARE billing's messages; email gets its OWN copy of everything)</code></pre></figure>
+<ol>
+<li>A <strong>stream</strong> owns data: which subjects, how much, how long.</li>
+<li>A <strong>consumer</strong> owns a reading position over one stream: what to deliver, what is still unacked, when to redeliver. It stores no copy of the data.</li>
+<li>A <strong>client</strong> is stateless with respect to progress. It asks a consumer for messages and acks them.</li>
+</ol>
+<p>Consequences:</p>
+<ul>
+<li>Same consumer name from many processes = load balancing. Different consumer names = fan-out.</li>
+<li>Restarting a worker loses nothing: the position is on the server.</li>
+<li>Reading does not delete (except under work-queue or interest retention).</li>
+</ul>
+<h2 id="3-subjects-and-streams">3. Subjects and streams</h2>
+<p>A <strong>subject</strong> is a dot-separated name such as <code>orders.1234.created</code>. <code>*</code> matches one token, <code>&gt;</code> matches one or more trailing tokens (details: <a href="02-core-nats.html">02</a>).</p>
+<p>A stream <strong>binds</strong> subjects. One publish to a bound subject is stored in that one stream. Two streams cannot bind overlapping subjects (error 10065), and a stream cannot be renamed. A stream created without <code>subjects</code> binds its own name.</p>
+<ul>
+<li>MUST design event subjects as <code>domain[.entity][.scope].id.event</code> (the scheme in <a href="02-core-nats.html#subjects">02</a>), putting what consumers filter on into tokens (<code>orders.&lt;order_id&gt;.paid</code>). Filtering and per-subject limits work on subjects, not on payload or headers.</li>
+<li>MUST NOT bind <code>&gt;</code> or other catch-all patterns; bind a prefix your application owns.</li>
+<li>SHOULD create one stream per domain with one retention need, not one per subject. Split when limits, retention, durability or ownership differ.</li>
+</ul>
+<h2 id="4-messages-and-sequences">4. Messages and sequences</h2>
+<p>A stored message has subject, headers, payload, timestamp and a <strong>stream sequence</strong>.</p>
+<table>
+<thead>
+<tr>
+<th>Number</th>
+<th>Where</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>stream sequence</td>
+<td><code>PubAck.seq</code>, <code>msg.metadata.sequence.stream</code></td>
+<td>position in the stream; assigned once, never reused for another message. Gaps appear after deletes, limits or acks</td>
+</tr>
+<tr>
+<td>consumer sequence</td>
+<td><code>msg.metadata.sequence.consumer</code></td>
+<td>counts deliveries by this consumer, redeliveries included</td>
+</tr>
+<tr>
+<td>delivery count</td>
+<td><code>msg.metadata.num_delivered</code></td>
+<td>1 on first delivery, 2+ means redelivery</td>
+</tr>
+<tr>
+<td>pending</td>
+<td><code>msg.metadata.num_pending</code></td>
+<td>matching messages not yet delivered to this consumer</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>MUST use the stream sequence (or your own business id) to identify a message. MUST NOT use the consumer sequence: it changes on redelivery.</li>
+</ul>
+<h2 id="5-streams-retention">5. Streams: retention</h2>
+<p>Retention decides <strong>when a message may be removed</strong>.</p>
+<figure class="code"><pre class="diagram"><code>limits (default):  keep until max_msgs / max_bytes / max_age says otherwise. Acks do not delete.
+                   [1][2][3][4]   consumer acks 1,2  -&gt;  [1][2][3][4]     log, replayable
+
+workqueue:         one ack removes it. Each message is handled by one consumer.
+                   [1][2][3][4]   worker acks 1,2    -&gt;  [3][4]           to-do list
+
+interest:          removed once EVERY consumer interested in it has acked.
+                   [1][2]   A acks 1  -&gt; [1][2] ;  B acks 1 -&gt; [2]
+                   no consumer exists at publish time -&gt; publish is acked, message NOT stored</code></pre></figure>
+<table>
+<thead>
+<tr>
+<th>Question</th>
+<th>limits</th>
+<th>workqueue</th>
+<th>interest</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Replay possible</td>
+<td>yes</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td>Several independent readers</td>
+<td>yes</td>
+<td>only with non-overlapping filters</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>Consumer rules</td>
+<td>nothing special</td>
+<td>explicit ack, deliver-all, filters must not overlap</td>
+<td>create consumers before publishing</td>
+</tr>
+<tr>
+<td>Message survives <code>max_deliver</code> exhaustion</td>
+<td>yes</td>
+<td>yes, stuck until you delete it</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>term()</code></td>
+<td>stays</td>
+<td><strong>removed</strong></td>
+<td>removed once no other consumer needs it</td>
+</tr>
+</tbody>
+</table>
+<p>(<code>interest</code> with <code>term()</code> was tested with one consumer.)</p>
+<p>Limits apply under <strong>all three</strong> policies. A work queue with <code>max_age</code> expires unprocessed jobs; with <code>max_msgs</code> and the default <code>discard=old</code> it silently drops the oldest unprocessed job (both tested).</p>
+<ul>
+<li>MUST pick limits retention when in doubt; it is the only one that lets you fix a bug and re-read.</li>
+<li>MUST create interest-stream consumers <strong>before</strong> the first publish.</li>
+<li>MUST NOT put <code>max_age</code> on a work queue shorter than the longest backlog you intend to survive.</li>
+</ul>
+<h2 id="6-consumers">6. Consumers</h2>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>What it is</th>
+<th>Use for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>durable</strong> (has <code>durable_name</code>)</td>
+<td>server keeps it and its position until deleted (unless you set <code>inactive_threshold</code>)</td>
+<td>services, workers</td>
+</tr>
+<tr>
+<td><strong>ephemeral</strong> (no durable name)</td>
+<td>removed after inactivity (nats-py: 5 s default)</td>
+<td>throwaway reads</td>
+</tr>
+<tr>
+<td><strong>pull</strong></td>
+<td>client asks for N messages (<code>fetch</code>)</td>
+<td>workers; flow control is built in</td>
+</tr>
+<tr>
+<td><strong>push</strong></td>
+<td>server sends to a delivery subject (<code>js.subscribe</code>)</td>
+<td>simple low-volume callbacks</td>
+</tr>
+<tr>
+<td><strong>ordered</strong></td>
+<td>client-managed ephemeral, no acks, in order, recreated after gaps</td>
+<td>replay, rebuild, tailing</td>
+</tr>
+</tbody>
+</table>
+<p>Details and code: <a href="06-jetstream-consumers.html">06</a>.</p>
+<h2 id="7-acknowledgements-and-message-life-cycle">7. Acknowledgements and message life cycle</h2>
+<p>An <strong>ack</strong> is the reader telling the consumer what happened. Without it the server cannot know whether the work survived.</p>
+<figure class="code"><pre class="diagram"><code> stored --fetch--&gt; DELIVERED (pending, timer = ack_wait)
+                      |-- ack / ack_sync ------------&gt; done  (work queue: deleted)
+                      |-- in_progress ---------------&gt; timer restarts, stays pending
+                      |-- nak(delay) ----------------&gt; redelivered after delay
+                      |-- term ----------------------&gt; never again (work queue: deleted)
+                      |-- ack_wait expires ----------&gt; redelivered
+                      '-- delivered max_deliver times -&gt; abandoned by this consumer,
+                                                         advisory published (it can wait for a later pull,
+                                                         see 06), NOT dead-lettered for you</code></pre></figure>
+<h2 id="8-delivery-guarantees">8. Delivery guarantees</h2>
+<table>
+<thead>
+<tr>
+<th>Guarantee</th>
+<th>Meaning</th>
+<th>How you get it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>at-most-once</td>
+<td>may be lost, never repeated</td>
+<td>core NATS, or <code>AckPolicy.NONE</code></td>
+</tr>
+<tr>
+<td>at-least-once</td>
+<td>never lost while retained and within <code>max_deliver</code>; may repeat</td>
+<td>explicit ack after the work (default policy). <strong>The normal case</strong></td>
+</tr>
+<tr>
+<td>&quot;exactly once&quot;</td>
+<td>see below</td>
+<td>not provided end to end</td>
+</tr>
+</tbody>
+</table>
+<p>What people call exactly-once in JetStream is two narrow mechanisms:</p>
+<ol>
+<li><strong>Publish deduplication</strong>: a repeated <code>Nats-Msg-Id</code> within the stream's <code>duplicate_window</code> (default 120 s) is not stored again.</li>
+<li><strong>Double ack</strong> (<code>ack_sync</code>): the reader learns the server received the ack.</li>
+</ol>
+<p>Where duplicates still happen:</p>
+<figure class="code"><pre class="diagram"><code> producer --publish--&gt; [stream] --deliver--&gt; worker --&gt; side effect (DB, email, HTTP) --&gt; ack
+     (a)                                                   (b)                          (c)
+
+ (a) retry after the dedup window, or with a new id        -&gt; stored twice
+ (b) worker dies after the side effect, before the ack     -&gt; side effect runs again
+ (c) ack lost, or ack_wait expires while still working     -&gt; another delivery</code></pre></figure>
+<p>Neither mechanism covers (b): the server cannot roll back your database or un-send an email.</p>
+<ul>
+<li>MUST make every handler idempotent (pattern 4 in <a href="07-jetstream-patterns.html">07</a>). Dedup and <code>ack_sync</code> reduce duplicates; they do not remove the need.</li>
+<li>MUST NOT tell users or write in docs that the system is &quot;exactly once&quot; unless the effect itself is deduplicated.</li>
+</ul>
+<p><strong>Ordering.</strong> A stream stores in arrival order. Delivery order is <em>not</em> preserved across redeliveries: after <code>nak(delay)</code>, later messages are delivered first (tested). If order matters set <code>max_ack_pending=1</code> (one in flight in the whole consumer; a delayed message then blocks the rest, tested) or order by a version number in your data.</p>
+<h2 id="9-storage-replicas-durability">9. Storage, replicas, durability</h2>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Options</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>storage</code></td>
+<td><code>file</code> (default), <code>memory</code></td>
+<td>memory is lost on restart. On a single server the <strong>stream definition disappears too</strong> (tested)</td>
+</tr>
+<tr>
+<td><code>num_replicas</code></td>
+<td>1 (default) to 5</td>
+<td>copies across cluster servers, kept consistent by majority vote</td>
+</tr>
+<tr>
+<td>server <code>sync_interval</code></td>
+<td>duration or <code>always</code></td>
+<td>when file writes are forced to disk (fsync)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Replicas</strong> exist to survive server loss. Per the docs (not tested here): R1 has no fault tolerance; R3 survives one server failure; R5 survives two and is the maximum; use odd numbers; without a majority writes block. More than 1 needs a cluster (a single server returns error 10074).</p>
+<p><strong>Durability and fsync.</strong> A PubAck means the server accepted and wrote the message, <strong>not</strong> that it reached the disk platter. On 2.15.3 <code>sync_interval</code> defaults to <strong>2 minutes</strong>. A power loss or kernel crash can lose acknowledged messages. Jepsen showed acknowledged-write loss from this on 2.12.1 (it also reported file and snapshot corruption problems; whether those are fixed in 2.15 was <strong>not verified</strong>).</p>
+<figure class="code"><pre class="diagram"><code># nats-server.conf: when losing an acked message is unacceptable (costs throughput; needs restart)
+jetstream { store_dir: /data/js, sync_interval: always }</code></pre></figure>
+<p>For replicated streams, the 2.15 release notes say <code>sync: always</code> now relies on Raft and no longer syncs each stream message (not tested).</p>
+<table>
+<thead>
+<tr>
+<th>Requirement</th>
+<th>Setup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Dev, rebuildable data</td>
+<td>file, R1, defaults</td>
+</tr>
+<tr>
+<td>Survive a node failure</td>
+<td>3+ node cluster, R3</td>
+</tr>
+<tr>
+<td>Single server, acked data must survive power loss</td>
+<td>R1 + <code>sync_interval: always</code> + backups</td>
+</tr>
+<tr>
+<td>Important data, cluster</td>
+<td>R3, independent power/zones; decide explicitly on <code>sync_interval</code></td>
+</tr>
+<tr>
+<td>Cache, loss acceptable</td>
+<td>memory</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>MUST state the durability choice in the design. MUST NOT assume &quot;file storage&quot; means &quot;fsynced&quot;.</li>
+<li>MUST NOT read nats-py's <code>PersistMode.DEFAULT</code> docstring (&quot;synchronous writes with fsync&quot;) as overriding the 2-minute server default. <code>PersistMode.ASYNC</code> (2.12+, R1) weakens durability further.</li>
+<li>MUST keep the source of truth recoverable (database, <a href="07-jetstream-patterns.html">outbox</a>) if the data matters.</li>
+</ul>
+<h2 id="10-first-program">10. First program</h2>
+<figure class="code long"><figcaption>Python</figcaption><pre class="hl"><code><span class="c1"># file: hello_jetstream.py</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">nats</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js</span><span class="w"> </span><span class="kn">import</span> <span class="n">api</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">nats.js.errors</span><span class="w"> </span><span class="kn">import</span> <span class="n">NotFoundError</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">():</span>
+    <span class="n">nc</span> <span class="o">=</span> <span class="k">await</span> <span class="n">nats</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">getenv</span><span class="p">(</span><span class="s2">"NATS_URL"</span><span class="p">,</span> <span class="s2">"nats://localhost:4222"</span><span class="p">))</span>
+    <span class="n">js</span> <span class="o">=</span> <span class="n">nc</span><span class="o">.</span><span class="n">jetstream</span><span class="p">()</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">delete_stream</span><span class="p">(</span><span class="s2">"HELLO"</span><span class="p">)</span>                 <span class="c1"># demo reset only</span>
+    <span class="k">except</span> <span class="n">NotFoundError</span><span class="p">:</span>
+        <span class="k">pass</span>
+    <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_stream</span><span class="p">(</span><span class="n">api</span><span class="o">.</span><span class="n">StreamConfig</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"HELLO"</span><span class="p">,</span> <span class="n">subjects</span><span class="o">=</span><span class="p">[</span><span class="s2">"hello.&gt;"</span><span class="p">],</span> <span class="n">max_msgs</span><span class="o">=</span><span class="mi">1000</span><span class="p">))</span>
+
+    <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">4</span><span class="p">):</span>                               <span class="c1"># stored although nobody reads yet</span>
+        <span class="n">ack</span> <span class="o">=</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">publish</span><span class="p">(</span><span class="sa">f</span><span class="s2">"hello.</span><span class="si">{</span><span class="n">i</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"msg </span><span class="si">{</span><span class="n">i</span><span class="si">}</span><span class="s2">"</span><span class="o">.</span><span class="n">encode</span><span class="p">())</span>
+        <span class="k">assert</span> <span class="p">(</span><span class="n">ack</span><span class="o">.</span><span class="n">stream</span><span class="p">,</span> <span class="n">ack</span><span class="o">.</span><span class="n">seq</span><span class="p">)</span> <span class="o">==</span> <span class="p">(</span><span class="s2">"HELLO"</span><span class="p">,</span> <span class="n">i</span><span class="p">)</span>
+
+    <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"alpha"</span><span class="p">,</span> <span class="s2">"beta"</span><span class="p">):</span>                      <span class="c1"># two consumers, two independent cursors</span>
+        <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">add_consumer</span><span class="p">(</span><span class="s2">"HELLO"</span><span class="p">,</span> <span class="n">api</span><span class="o">.</span><span class="n">ConsumerConfig</span><span class="p">(</span><span class="n">durable_name</span><span class="o">=</span><span class="n">name</span><span class="p">))</span>
+        <span class="n">sub</span> <span class="o">=</span> <span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">pull_subscribe_bind</span><span class="p">(</span><span class="n">consumer</span><span class="o">=</span><span class="n">name</span><span class="p">,</span> <span class="n">stream</span><span class="o">=</span><span class="s2">"HELLO"</span><span class="p">)</span>
+        <span class="n">msgs</span> <span class="o">=</span> <span class="k">await</span> <span class="n">sub</span><span class="o">.</span><span class="n">fetch</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="n">msgs</span><span class="p">:</span>
+            <span class="k">await</span> <span class="n">m</span><span class="o">.</span><span class="n">ack_sync</span><span class="p">()</span>
+        <span class="k">assert</span> <span class="p">[</span><span class="n">m</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">sequence</span><span class="o">.</span><span class="n">stream</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="n">msgs</span><span class="p">]</span> <span class="o">==</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">]</span>
+        <span class="nb">print</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="p">[</span><span class="n">m</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">decode</span><span class="p">()</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="n">msgs</span><span class="p">])</span>
+        <span class="k">await</span> <span class="n">sub</span><span class="o">.</span><span class="n">unsubscribe</span><span class="p">()</span>                         <span class="c1"># before drain: see 06</span>
+
+    <span class="k">assert</span> <span class="p">(</span><span class="k">await</span> <span class="n">js</span><span class="o">.</span><span class="n">stream_info</span><span class="p">(</span><span class="s2">"HELLO"</span><span class="p">))</span><span class="o">.</span><span class="n">state</span><span class="o">.</span><span class="n">messages</span> <span class="o">==</span> <span class="mi">3</span>   <span class="c1"># limits retention keeps them</span>
+    <span class="k">await</span> <span class="n">nc</span><span class="o">.</span><span class="n">drain</span><span class="p">()</span>
+
+
+<span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span></code></pre></figure>
+<h2 id="11-design-decisions-in-order">11. Design decisions, in order</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Decide</th>
+<th>Default</th>
+<th>Change when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Subjects</td>
+<td><code>domain.id.event</code></td>
+<td>you need other filter axes</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Retention</td>
+<td>limits</td>
+<td>to-do semantics: workqueue</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Limits</td>
+<td>always set <code>max_age</code> and/or <code>max_bytes</code></td>
+<td>never leave all unlimited in production</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Discard</td>
+<td><code>old</code></td>
+<td>work queue or &quot;must not lose&quot;: <code>new</code> (publisher gets an error)</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Storage / replicas</td>
+<td>file / 1</td>
+<td>availability: R3</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Dedup window</td>
+<td>120 s</td>
+<td>publisher may retry later than that</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Consumer per</td>
+<td>service or job type</td>
+<td></td>
+</tr>
+<tr>
+<td>8</td>
+<td>Delivery</td>
+<td>pull, explicit ack</td>
+<td>read-only replay: ordered</td>
+</tr>
+<tr>
+<td>9</td>
+<td><code>ack_wait</code></td>
+<td>30 s + <code>in_progress</code> for long jobs</td>
+<td>fast detection of dead workers</td>
+</tr>
+<tr>
+<td>10</td>
+<td><code>max_deliver</code></td>
+<td>finite (e.g. 5) plus a dead-letter path</td>
+<td>-1 only if infinite retry is truly wanted</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Duplicates</td>
+<td>idempotent handler</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2 id="glossary">Glossary</h2>
+<ul>
+<li><strong>Ack floor</strong>: sequence up to which everything is acked for a consumer.</li>
+<li><strong>Advisory</strong>: event the server publishes about JetStream (<code>$JS.EVENT.ADVISORY.&gt;</code>).</li>
+<li><strong>Dead-letter queue (DLQ)</strong>: your own stream for messages that cannot be processed. Not built in.</li>
+<li><strong>Dedup window</strong>: period in which a repeated <code>Nats-Msg-Id</code> is ignored.</li>
+<li><strong>Discard policy</strong>: what happens at a limit: drop oldest (<code>old</code>) or refuse new (<code>new</code>).</li>
+<li><strong>Durable</strong>: named, persistent consumer.</li>
+<li><strong>Filter subject</strong>: part of a stream a consumer sees.</li>
+<li><strong>PubAck</strong>: server's reply confirming a JetStream publish.</li>
+<li><strong>Pending (<code>num_pending</code>)</strong>: not yet delivered. <strong>Ack pending</strong>: delivered, not yet acked.</li>
+<li><strong>Redelivery</strong>: the same message delivered again.</li>
+<li><strong>Replicas</strong>: copies of a stream or consumer in a cluster.</li>
+<li><strong>Work queue</strong>: retention where an ack deletes the message.</li>
+</ul>
+<h2 id="sources">Sources</h2>
+<ul>
+<li>https://docs.nats.io/nats-concepts/jetstream/streams</li>
+<li>https://docs.nats.io/nats-concepts/jetstream/consumers</li>
+<li>https://docs.nats.io/nats-concepts/jetstream/js_model</li>
+<li>https://docs.nats.io/learn/jetstream/acknowledgment</li>
+<li>https://docs.nats.io/learn/jetstream/delivery-and-acknowledgment</li>
+<li>https://docs.nats.io/learn/jetstream/surviving-node-loss</li>
+<li>https://docs.nats.io/reference/config/jetstream/sync_interval</li>
+<li>https://jepsen.io/analyses/nats-2.12.1</li>
+<li>https://www.synadia.com/blog/jepsen-nats-2-12-1</li>
+<li>https://nats.io/blog/nats-server-2.15-release/</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in nats/.</footer>
+</body>
+</html>

@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NATS with TypeScript (Node and browser)</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="01-server-and-security.html">01 Server &amp; Security</a><a href="02-core-nats.html">02 Core NATS</a><a href="03-python-client.html">03 Python</a><a href="04-jetstream-concepts.html">04 JS Concepts</a><a href="05-jetstream-streams-and-publishing.html">05 Streams</a><a href="06-jetstream-consumers.html">06 Consumers</a><a href="07-jetstream-patterns.html">07 Patterns</a><a href="08-kv-objectstore-services.html">08 KV &amp; Services</a><a href="09-typescript.html" aria-current="page">09 TypeScript</a><a href="10-testing-and-operations.html">10 Testing &amp; Ops</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="nats-with-typescript-node-and-browser">NATS with TypeScript (Node and browser)</h1>
+<p>Checked 2026-12-05: <code>@nats-io/*</code> 3.5.0, Node 22, TypeScript 7.0.2, nats-server 2.15.3. Siblings: <a href="index.html">INDEX</a>, <a href="01-server-and-security.html">server and security</a>, <a href="02-core-nats.html">core NATS</a>, <a href="04-jetstream-concepts.html">JetStream concepts</a>, <a href="06-jetstream-consumers.html">consumers</a>, <a href="08-kv-objectstore-services.html">KV and services</a>, <a href="10-testing-and-operations.html">testing and operations</a>.</p>
+<h2 id="libraries">Libraries</h2>
+<table>
+<thead>
+<tr>
+<th>Need</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Node connection</td>
+<td><code>@nats-io/transport-node</code> (re-exports core)</td>
+</tr>
+<tr>
+<td>Browser connection</td>
+<td><code>@nats-io/nats-core</code> <code>wsconnect</code></td>
+</tr>
+<tr>
+<td>JetStream / KV / Object Store / services</td>
+<td><code>@nats-io/jetstream</code> / <code>kv</code> / <code>obj</code> / <code>services</code></td>
+</tr>
+<tr>
+<td><code>nats</code> 2.x or <code>nats.ws</code></td>
+<td><strong>Never</strong>: deprecated on npm</td>
+</tr>
+</tbody>
+</table>
+<figure class="code"><figcaption>JSON</figcaption><pre class="hl"><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"module"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"engines"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"node"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&gt;=22"</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"dependencies"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"@nats-io/transport-node"</span><span class="p">:</span><span class="w"> </span><span class="s2">"3.5.0"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"@nats-io/jetstream"</span><span class="p">:</span><span class="w"> </span><span class="s2">"3.5.0"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"@nats-io/kv"</span><span class="p">:</span><span class="w"> </span><span class="s2">"3.5.0"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"@nats-io/services"</span><span class="p">:</span><span class="w"> </span><span class="s2">"3.5.0"</span>
+<span class="w">  </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"devDependencies"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"typescript"</span><span class="p">:</span><span class="w"> </span><span class="s2">"7.0.2"</span><span class="p">,</span><span class="w"> </span><span class="nt">"@types/node"</span><span class="p">:</span><span class="w"> </span><span class="s2">"^22"</span><span class="w"> </span><span class="p">}</span>
+<span class="p">}</span></code></pre></figure>
+<p>Add <code>@nats-io/nats-core</code> 3.5.0 for the browser, <code>@nats-io/obj</code> 3.5.0 for Object Store, and <code>vitest</code> 5.1.2 for tests.</p>
+<p>tsconfig: <code>&quot;target&quot;: &quot;es2022&quot;, &quot;module&quot;: &quot;nodenext&quot;, &quot;strict&quot;: true, &quot;types&quot;: [&quot;node&quot;]</code>.</p>
+<h2 id="typescript-traps-must--must-not">TypeScript traps (MUST / MUST NOT)</h2>
+<ul>
+<li>MUST NOT assume publishes survive a disconnect. nats.js <strong>silently drops</strong> core publishes made while disconnected. Use JetStream publish (awaits an ack) for anything that matters.</li>
+<li>MUST track in-flight async handlers yourself. <code>sub.drain()</code> and <code>nc.drain()</code> do <strong>not</strong> await them; replies are lost.</li>
+<li>MUST bound concurrency. A <code>callback</code> that is <code>async</code> is not awaited, so calls pile up without limit. A <code>for await</code> loop processes one at a time.</li>
+<li>MUST set <code>waitOnFirstConnect: true</code> for services (otherwise the first failed connect rejects), and <code>maxReconnectAttempts: -1</code> (default 10).</li>
+<li>MUST watch <code>nc.status()</code> and <code>nc.closed()</code>. <code>closed()</code> <strong>resolves</strong> (with an error or <code>undefined</code>), it does not reject.</li>
+<li>Two auth errors in a row stop reconnecting unless <code>ignoreAuthErrorAbort: true</code>.</li>
+<li><code>nc.request</code> does not throw on a service error reply: check <code>ServiceError.toServiceError(r)</code>.</li>
+<li><code>kv.get</code> returns <code>null</code> for a missing key but an entry with <code>operation</code> <code>&quot;DEL&quot;</code> or <code>&quot;PURGE&quot;</code> for a removed one. Test <code>operation === &quot;PUT&quot;</code>.</li>
+<li>MUST NOT use <code>StringCodec</code>, <code>JSONCodec</code>, <code>nc.jetstream()</code> (all removed). Use <code>msg.string()</code>, <code>msg.json&lt;T&gt;()</code>, <code>jetstream(nc)</code>.</li>
+<li><code>msg.json&lt;T&gt;()</code> is a cast, not validation. Validate untrusted payloads.</li>
+<li>MUST give JetStream durations such as <code>ack_wait</code> in <strong>nanoseconds</strong> here, and <code>nak(ms)</code> delays in milliseconds. nats-py uses seconds.</li>
+<li><code>max_payload</code> (1 MiB) counts headers plus data. The TypeScript client checks both and throws <code>InvalidArgumentError</code>; the connection survives.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Default</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>request timeout</td>
+<td>1 s</td>
+</tr>
+<tr>
+<td>connect timeout</td>
+<td>20 s</td>
+</tr>
+<tr>
+<td>reconnect wait / jitter</td>
+<td>2 s / 100 ms (1 s with TLS)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="core-connection-pubsub-request-reply">Core: connection, pub/sub, request-reply</h2>
+<figure class="code long"><figcaption>TypeScript</figcaption><pre class="hl"><code><span class="c1">// file: core.ts</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">connect</span><span class="p">,</span><span class="w"> </span><span class="nx">NoRespondersError</span><span class="p">,</span><span class="w"> </span><span class="nx">RequestError</span><span class="p">,</span><span class="w"> </span><span class="nx">TimeoutError</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s2">"@nats-io/transport-node"</span><span class="p">;</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">nc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">connect</span><span class="p">({</span>
+<span class="w">  </span><span class="nx">servers</span><span class="o">:</span><span class="w"> </span><span class="kt">process.env.NATS_URL</span><span class="w"> </span><span class="o">??</span><span class="w"> </span><span class="s2">"nats://localhost:4222"</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">name</span><span class="o">:</span><span class="w"> </span><span class="s2">"core-demo"</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">maxReconnectAttempts</span><span class="o">:</span><span class="w"> </span><span class="o">-</span><span class="mf">1</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">waitOnFirstConnect</span><span class="o">:</span><span class="w"> </span><span class="kt">true</span><span class="p">,</span>
+<span class="w">  </span><span class="c1">// user, pass, inboxPrefix, tls: see 01-server-and-security.md</span>
+<span class="p">});</span>
+<span class="ow">void</span><span class="w"> </span><span class="p">(</span><span class="k">async</span><span class="w"> </span><span class="p">()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">for</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="p">(</span><span class="kd">const</span><span class="w"> </span><span class="nx">s</span><span class="w"> </span><span class="k">of</span><span class="w"> </span><span class="nx">nc</span><span class="p">.</span><span class="nx">status</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">s</span><span class="p">.</span><span class="kr">type</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s2">"error"</span><span class="p">)</span><span class="w"> </span><span class="nx">console</span><span class="p">.</span><span class="nx">error</span><span class="p">(</span><span class="s2">"nats error"</span><span class="p">,</span><span class="w"> </span><span class="nx">s</span><span class="p">.</span><span class="nx">error</span><span class="p">);</span>
+<span class="w">    </span><span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">s</span><span class="p">.</span><span class="kr">type</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s2">"disconnect"</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">s</span><span class="p">.</span><span class="kr">type</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s2">"reconnect"</span><span class="p">)</span><span class="w"> </span><span class="nx">console</span><span class="p">.</span><span class="nx">warn</span><span class="p">(</span><span class="s2">"nats"</span><span class="p">,</span><span class="w"> </span><span class="nx">s</span><span class="p">.</span><span class="kr">type</span><span class="p">);</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">})();</span>
+
+<span class="c1">// pub/sub: the iterator handles one message at a time</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">events</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">nc</span><span class="p">.</span><span class="nx">subscribe</span><span class="p">(</span><span class="s2">"demo.events.*"</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">max</span><span class="o">:</span><span class="w"> </span><span class="kt">3</span><span class="w"> </span><span class="p">});</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">consumed</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">(</span><span class="k">async</span><span class="w"> </span><span class="p">()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">for</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="p">(</span><span class="kd">const</span><span class="w"> </span><span class="nx">m</span><span class="w"> </span><span class="k">of</span><span class="w"> </span><span class="nx">events</span><span class="p">)</span><span class="w"> </span><span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="nx">m</span><span class="p">.</span><span class="nx">subject</span><span class="p">,</span><span class="w"> </span><span class="nx">m</span><span class="p">.</span><span class="nx">json</span><span class="o">&lt;</span><span class="p">{</span><span class="w"> </span><span class="nx">n</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="w"> </span><span class="p">}</span><span class="o">&gt;</span><span class="p">().</span><span class="nx">n</span><span class="p">);</span>
+<span class="p">})();</span>
+
+<span class="c1">// request-reply responder in a queue group</span>
+<span class="nx">nc</span><span class="p">.</span><span class="nx">subscribe</span><span class="p">(</span><span class="s2">"demo.upper"</span><span class="p">,</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nx">queue</span><span class="o">:</span><span class="w"> </span><span class="s2">"upper"</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">callback</span><span class="o">:</span><span class="w"> </span><span class="p">(</span><span class="nx">err</span><span class="p">,</span><span class="w"> </span><span class="nx">msg</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">err</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="nx">console</span><span class="p">.</span><span class="nx">error</span><span class="p">(</span><span class="nx">err</span><span class="p">);</span>
+<span class="w">    </span><span class="nx">msg</span><span class="p">.</span><span class="nx">respond</span><span class="p">(</span><span class="nx">msg</span><span class="p">.</span><span class="kt">string</span><span class="p">().</span><span class="nx">toUpperCase</span><span class="p">());</span>
+<span class="w">  </span><span class="p">},</span>
+<span class="p">});</span>
+<span class="k">await</span><span class="w"> </span><span class="nx">nc</span><span class="p">.</span><span class="nx">flush</span><span class="p">();</span><span class="w"> </span><span class="c1">// server has registered the subscriptions</span>
+
+<span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="kd">let</span><span class="w"> </span><span class="nx">n</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mf">0</span><span class="p">;</span><span class="w"> </span><span class="nx">n</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mf">3</span><span class="p">;</span><span class="w"> </span><span class="nx">n</span><span class="o">++</span><span class="p">)</span><span class="w"> </span><span class="nx">nc</span><span class="p">.</span><span class="nx">publish</span><span class="p">(</span><span class="sb">`demo.events.</span><span class="si">${</span><span class="nx">n</span><span class="si">}</span><span class="sb">`</span><span class="p">,</span><span class="w"> </span><span class="nb">JSON</span><span class="p">.</span><span class="nx">stringify</span><span class="p">({</span><span class="w"> </span><span class="nx">n</span><span class="w"> </span><span class="p">}));</span>
+<span class="k">await</span><span class="w"> </span><span class="nx">consumed</span><span class="p">;</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">reply</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">nc</span><span class="p">.</span><span class="nx">request</span><span class="p">(</span><span class="s2">"demo.upper"</span><span class="p">,</span><span class="w"> </span><span class="s2">"hello"</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">timeout</span><span class="o">:</span><span class="w"> </span><span class="kt">2000</span><span class="w"> </span><span class="p">});</span>
+<span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="nx">reply</span><span class="p">.</span><span class="kt">string</span><span class="p">());</span>
+
+<span class="k">try</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">await</span><span class="w"> </span><span class="nx">nc</span><span class="p">.</span><span class="nx">request</span><span class="p">(</span><span class="s2">"demo.nobody"</span><span class="p">,</span><span class="w"> </span><span class="s2">""</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">timeout</span><span class="o">:</span><span class="w"> </span><span class="kt">2000</span><span class="w"> </span><span class="p">});</span>
+<span class="p">}</span><span class="w"> </span><span class="k">catch</span><span class="w"> </span><span class="p">(</span><span class="nx">e</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">e</span><span class="w"> </span><span class="ow">instanceof</span><span class="w"> </span><span class="nx">RequestError</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nx">e</span><span class="p">.</span><span class="nx">cause</span><span class="w"> </span><span class="ow">instanceof</span><span class="w"> </span><span class="nx">NoRespondersError</span><span class="p">)</span><span class="w"> </span><span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="s2">"no responders"</span><span class="p">);</span>
+<span class="w">  </span><span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">e</span><span class="w"> </span><span class="ow">instanceof</span><span class="w"> </span><span class="nx">TimeoutError</span><span class="p">)</span><span class="w"> </span><span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="s2">"timeout"</span><span class="p">);</span>
+<span class="w">  </span><span class="k">else</span><span class="w"> </span><span class="k">throw</span><span class="w"> </span><span class="nx">e</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="k">await</span><span class="w"> </span><span class="nx">nc</span><span class="p">.</span><span class="nx">drain</span><span class="p">();</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">err</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">nc</span><span class="p">.</span><span class="nx">closed</span><span class="p">();</span>
+<span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">err</span><span class="p">)</span><span class="w"> </span><span class="k">throw</span><span class="w"> </span><span class="nx">err</span><span class="p">;</span></code></pre></figure>
+<h2 id="jetstream-publish-and-consume">JetStream: publish and consume</h2>
+<ul>
+<li>Create streams and consumers in provisioning (<a href="01-server-and-security.html">01</a>); services only <code>get</code> them. The demo creates and deletes its own.</li>
+<li>Publish with <code>msgID</code> (a business ID) so retries deduplicate.</li>
+<li><code>ack()</code> after the side effect succeeds; <code>nak(ms)</code> for transient errors; <code>term(reason)</code> for poison messages; <code>working()</code> for long jobs.</li>
+<li><code>ack()</code> is fire-and-forget; <code>await m.ackAck()</code> confirms the server got it.</li>
+<li>Handlers MUST be idempotent: delivery is at least once.</li>
+</ul>
+<figure class="code long"><figcaption>TypeScript</figcaption><pre class="hl"><code><span class="c1">// file: jetstream.ts</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">connect</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s2">"@nats-io/transport-node"</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">AckPolicy</span><span class="p">,</span><span class="w"> </span><span class="nx">jetstream</span><span class="p">,</span><span class="w"> </span><span class="nx">jetstreamManager</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s2">"@nats-io/jetstream"</span><span class="p">;</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">nc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">connect</span><span class="p">({</span><span class="w"> </span><span class="nx">servers</span><span class="o">:</span><span class="w"> </span><span class="kt">process.env.NATS_URL</span><span class="w"> </span><span class="o">??</span><span class="w"> </span><span class="s2">"nats://localhost:4222"</span><span class="w"> </span><span class="p">});</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">jsm</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">jetstreamManager</span><span class="p">(</span><span class="nx">nc</span><span class="p">);</span>
+<span class="k">await</span><span class="w"> </span><span class="nx">jsm</span><span class="p">.</span><span class="nx">streams</span><span class="p">.</span><span class="nx">add</span><span class="p">({</span><span class="w"> </span><span class="nx">name</span><span class="o">:</span><span class="w"> </span><span class="s2">"TS_JOBS"</span><span class="p">,</span><span class="w"> </span><span class="nx">subjects</span><span class="o">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"ts.jobs.*"</span><span class="p">],</span><span class="w"> </span><span class="nx">max_bytes</span><span class="o">:</span><span class="w"> </span><span class="kt">8</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">1024</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">1024</span><span class="w"> </span><span class="p">});</span>
+<span class="k">await</span><span class="w"> </span><span class="nx">jsm</span><span class="p">.</span><span class="nx">consumers</span><span class="p">.</span><span class="nx">add</span><span class="p">(</span><span class="s2">"TS_JOBS"</span><span class="p">,</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nx">durable_name</span><span class="o">:</span><span class="w"> </span><span class="s2">"workers"</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">ack_policy</span><span class="o">:</span><span class="w"> </span><span class="kt">AckPolicy.Explicit</span><span class="p">,</span>
+<span class="w">  </span><span class="nx">ack_wait</span><span class="o">:</span><span class="w"> </span><span class="kt">30_000_000_000</span><span class="p">,</span><span class="w"> </span><span class="c1">// nanoseconds</span>
+<span class="w">  </span><span class="nx">max_deliver</span><span class="o">:</span><span class="w"> </span><span class="kt">5</span><span class="p">,</span>
+<span class="p">});</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">js</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">jetstream</span><span class="p">(</span><span class="nx">nc</span><span class="p">);</span>
+<span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="kd">const</span><span class="w"> </span><span class="nx">id</span><span class="w"> </span><span class="k">of</span><span class="w"> </span><span class="p">[</span><span class="s2">"a"</span><span class="p">,</span><span class="w"> </span><span class="s2">"b"</span><span class="p">,</span><span class="w"> </span><span class="s2">"bad"</span><span class="p">])</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">ack</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">js</span><span class="p">.</span><span class="nx">publish</span><span class="p">(</span><span class="s2">"ts.jobs.new"</span><span class="p">,</span><span class="w"> </span><span class="nb">JSON</span><span class="p">.</span><span class="nx">stringify</span><span class="p">({</span><span class="w"> </span><span class="nx">id</span><span class="w"> </span><span class="p">}),</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">msgID</span><span class="o">:</span><span class="w"> </span><span class="kt">id</span><span class="w"> </span><span class="p">});</span>
+<span class="w">  </span><span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="s2">"stored"</span><span class="p">,</span><span class="w"> </span><span class="nx">ack</span><span class="p">.</span><span class="nx">stream</span><span class="p">,</span><span class="w"> </span><span class="nx">ack</span><span class="p">.</span><span class="nx">seq</span><span class="p">,</span><span class="w"> </span><span class="nx">ack</span><span class="p">.</span><span class="nx">duplicate</span><span class="p">);</span>
+<span class="p">}</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">again</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">js</span><span class="p">.</span><span class="nx">publish</span><span class="p">(</span><span class="s2">"ts.jobs.new"</span><span class="p">,</span><span class="w"> </span><span class="nb">JSON</span><span class="p">.</span><span class="nx">stringify</span><span class="p">({</span><span class="w"> </span><span class="nx">id</span><span class="o">:</span><span class="w"> </span><span class="s2">"a"</span><span class="w"> </span><span class="p">}),</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">msgID</span><span class="o">:</span><span class="w"> </span><span class="s2">"a"</span><span class="w"> </span><span class="p">});</span>
+<span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="s2">"duplicate:"</span><span class="p">,</span><span class="w"> </span><span class="nx">again</span><span class="p">.</span><span class="nx">duplicate</span><span class="p">);</span><span class="w"> </span><span class="c1">// true</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">consumer</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">js</span><span class="p">.</span><span class="nx">consumers</span><span class="p">.</span><span class="nx">get</span><span class="p">(</span><span class="s2">"TS_JOBS"</span><span class="p">,</span><span class="w"> </span><span class="s2">"workers"</span><span class="p">);</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">messages</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">consumer</span><span class="p">.</span><span class="nx">consume</span><span class="p">({</span><span class="w"> </span><span class="nx">max_messages</span><span class="o">:</span><span class="w"> </span><span class="kt">10</span><span class="w"> </span><span class="p">});</span>
+<span class="kd">let</span><span class="w"> </span><span class="nx">done</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mf">0</span><span class="p">;</span>
+<span class="k">for</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="p">(</span><span class="kd">const</span><span class="w"> </span><span class="nx">m</span><span class="w"> </span><span class="k">of</span><span class="w"> </span><span class="nx">messages</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="c1">// sequential; max_messages bounds the client buffer</span>
+<span class="w">  </span><span class="k">try</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kd">const</span><span class="w"> </span><span class="nx">job</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">m</span><span class="p">.</span><span class="nx">json</span><span class="o">&lt;</span><span class="p">{</span><span class="w"> </span><span class="nx">id</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="p">}</span><span class="o">&gt;</span><span class="p">();</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">job</span><span class="p">.</span><span class="nx">id</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s2">"bad"</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nx">m</span><span class="p">.</span><span class="nx">term</span><span class="p">(</span><span class="s2">"unprocessable"</span><span class="p">);</span>
+<span class="w">    </span><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">job</span><span class="p">.</span><span class="nx">id</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s2">"b"</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nx">m</span><span class="p">.</span><span class="nx">info</span><span class="p">.</span><span class="nx">deliveryCount</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="mf">1</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nx">m</span><span class="p">.</span><span class="nx">nak</span><span class="p">(</span><span class="mf">100</span><span class="p">);</span><span class="w"> </span><span class="c1">// simulate a transient failure</span>
+<span class="w">      </span><span class="k">continue</span><span class="p">;</span>
+<span class="w">    </span><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="k">await</span><span class="w"> </span><span class="nx">m</span><span class="p">.</span><span class="nx">ackAck</span><span class="p">();</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span><span class="w"> </span><span class="k">catch</span><span class="w"> </span><span class="p">(</span><span class="nx">e</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">console</span><span class="p">.</span><span class="nx">error</span><span class="p">(</span><span class="nx">e</span><span class="p">);</span>
+<span class="w">    </span><span class="nx">m</span><span class="p">.</span><span class="nx">nak</span><span class="p">(</span><span class="mf">1000</span><span class="p">);</span>
+<span class="w">    </span><span class="k">continue</span><span class="p">;</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">++</span><span class="nx">done</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="mf">3</span><span class="p">)</span><span class="w"> </span><span class="k">break</span><span class="p">;</span><span class="w"> </span><span class="c1">// a service would instead call messages.close() on shutdown</span>
+<span class="p">}</span>
+
+<span class="k">await</span><span class="w"> </span><span class="nx">jsm</span><span class="p">.</span><span class="nx">streams</span><span class="p">.</span><span class="ow">delete</span><span class="p">(</span><span class="s2">"TS_JOBS"</span><span class="p">);</span>
+<span class="k">await</span><span class="w"> </span><span class="nx">nc</span><span class="p">.</span><span class="nx">drain</span><span class="p">();</span></code></pre></figure>
+<table>
+<thead>
+<tr>
+<th>Consume API</th>
+<th>Use when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>consumer.next({ expires })</code></td>
+<td>one message, scripts, Lambda-style work; returns <code>null</code> when empty</td>
+</tr>
+<tr>
+<td><code>consumer.fetch({ max_messages, expires })</code></td>
+<td>bounded batch</td>
+</tr>
+<tr>
+<td><code>consumer.consume({ max_messages })</code></td>
+<td>long-running worker; <code>max_messages: 1</code> spreads load best across instances</td>
+</tr>
+<tr>
+<td><code>js.consumers.get(&quot;STREAM&quot;)</code> (no name)</td>
+<td>ordered, ephemeral replay by one reader</td>
+</tr>
+</tbody>
+</table>
+<h2 id="kv">KV</h2>
+<figure class="code long"><figcaption>TypeScript</figcaption><pre class="hl"><code><span class="c1">// file: kv.ts</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">connect</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s2">"@nats-io/transport-node"</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">JetStreamApiError</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s2">"@nats-io/jetstream"</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">Kvm</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s2">"@nats-io/kv"</span><span class="p">;</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">nc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">connect</span><span class="p">({</span><span class="w"> </span><span class="nx">servers</span><span class="o">:</span><span class="w"> </span><span class="kt">process.env.NATS_URL</span><span class="w"> </span><span class="o">??</span><span class="w"> </span><span class="s2">"nats://localhost:4222"</span><span class="w"> </span><span class="p">});</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">kv</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nx">Kvm</span><span class="p">(</span><span class="nx">nc</span><span class="p">).</span><span class="nx">create</span><span class="p">(</span><span class="s2">"ts_cfg"</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">history</span><span class="o">:</span><span class="w"> </span><span class="kt">5</span><span class="p">,</span><span class="w"> </span><span class="nx">max_bytes</span><span class="o">:</span><span class="w"> </span><span class="kt">4</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">1024</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">1024</span><span class="w"> </span><span class="p">});</span>
+<span class="c1">// services with read-only or no admin rights: await new Kvm(nc).open("ts_cfg")</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">watch</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">kv</span><span class="p">.</span><span class="nx">watch</span><span class="p">({</span><span class="w"> </span><span class="nx">key</span><span class="o">:</span><span class="w"> </span><span class="s2">"limit"</span><span class="w"> </span><span class="p">});</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">seen</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">(</span><span class="k">async</span><span class="w"> </span><span class="p">()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">for</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="p">(</span><span class="kd">const</span><span class="w"> </span><span class="nx">e</span><span class="w"> </span><span class="k">of</span><span class="w"> </span><span class="nx">watch</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="s2">"watch"</span><span class="p">,</span><span class="w"> </span><span class="nx">e</span><span class="p">.</span><span class="nx">key</span><span class="p">,</span><span class="w"> </span><span class="nx">e</span><span class="p">.</span><span class="nx">operation</span><span class="p">,</span><span class="w"> </span><span class="nx">e</span><span class="p">.</span><span class="nx">operation</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s2">"PUT"</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="nx">e</span><span class="p">.</span><span class="kt">string</span><span class="p">()</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="s2">""</span><span class="p">);</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">e</span><span class="p">.</span><span class="nx">operation</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s2">"DEL"</span><span class="p">)</span><span class="w"> </span><span class="k">break</span><span class="p">;</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">})();</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">rev</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">kv</span><span class="p">.</span><span class="nx">create</span><span class="p">(</span><span class="s2">"limit"</span><span class="p">,</span><span class="w"> </span><span class="s2">"10"</span><span class="p">);</span><span class="w"> </span><span class="c1">// fails if the key exists</span>
+<span class="k">await</span><span class="w"> </span><span class="nx">kv</span><span class="p">.</span><span class="nx">update</span><span class="p">(</span><span class="s2">"limit"</span><span class="p">,</span><span class="w"> </span><span class="s2">"11"</span><span class="p">,</span><span class="w"> </span><span class="nx">rev</span><span class="p">);</span><span class="w"> </span><span class="c1">// compare-and-set on revision</span>
+<span class="k">try</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">await</span><span class="w"> </span><span class="nx">kv</span><span class="p">.</span><span class="nx">update</span><span class="p">(</span><span class="s2">"limit"</span><span class="p">,</span><span class="w"> </span><span class="s2">"12"</span><span class="p">,</span><span class="w"> </span><span class="nx">rev</span><span class="p">);</span><span class="w"> </span><span class="c1">// stale revision</span>
+<span class="p">}</span><span class="w"> </span><span class="k">catch</span><span class="w"> </span><span class="p">(</span><span class="nx">e</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="p">(</span><span class="nx">e</span><span class="w"> </span><span class="ow">instanceof</span><span class="w"> </span><span class="nx">JetStreamApiError</span><span class="p">))</span><span class="w"> </span><span class="k">throw</span><span class="w"> </span><span class="nx">e</span><span class="p">;</span>
+<span class="w">  </span><span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="s2">"conflict: re-read and retry"</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">entry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">kv</span><span class="p">.</span><span class="nx">get</span><span class="p">(</span><span class="s2">"limit"</span><span class="p">);</span>
+<span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="nx">entry</span><span class="o">?</span><span class="p">.</span><span class="nx">operation</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s2">"PUT"</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="nx">entry</span><span class="p">.</span><span class="kt">string</span><span class="p">()</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="s2">"absent"</span><span class="p">);</span>
+<span class="k">await</span><span class="w"> </span><span class="nx">kv</span><span class="p">.</span><span class="ow">delete</span><span class="p">(</span><span class="s2">"limit"</span><span class="p">);</span>
+<span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">((</span><span class="k">await</span><span class="w"> </span><span class="nx">kv</span><span class="p">.</span><span class="nx">get</span><span class="p">(</span><span class="s2">"limit"</span><span class="p">))</span><span class="o">?</span><span class="p">.</span><span class="nx">operation</span><span class="p">);</span><span class="w"> </span><span class="c1">// DEL</span>
+<span class="k">await</span><span class="w"> </span><span class="nx">seen</span><span class="p">;</span>
+
+<span class="k">await</span><span class="w"> </span><span class="nx">kv</span><span class="p">.</span><span class="nx">destroy</span><span class="p">();</span><span class="w"> </span><span class="c1">// demo cleanup only</span>
+<span class="k">await</span><span class="w"> </span><span class="nx">nc</span><span class="p">.</span><span class="nx">drain</span><span class="p">();</span></code></pre></figure>
+<p>History is at most 64. Object Store (<code>new Objm(nc)</code>, <code>putBlob</code>/<code>getBlob</code>, or streams) is for values larger than a message: see <a href="08-kv-objectstore-services.html">08</a>.</p>
+<h2 id="service-with-graceful-shutdown">Service, with graceful shutdown</h2>
+<ul>
+<li>Handler throw or rejection: caller gets 500 <code>internal error</code>; the process stays up.</li>
+<li>Shutdown order MUST be: <code>svc.stop()</code>, await in-flight work, <code>nc.drain()</code>. This is the <strong>opposite</strong> of Python <code>nats.micro</code>, where <code>stop()</code> first loses requests (<a href="08-kv-objectstore-services.html#services-natsmicro">08</a>).</li>
+<li>A long-running service waits on <code>await nc.closed()</code> and exits non-zero if it returns an error. This demo calls itself, then signals itself.</li>
+</ul>
+<figure class="code long"><figcaption>TypeScript</figcaption><pre class="hl"><code><span class="c1">// file: service.ts</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">connect</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s2">"@nats-io/transport-node"</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">ServiceError</span><span class="p">,</span><span class="w"> </span><span class="nx">Svcm</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s2">"@nats-io/services"</span><span class="p">;</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">url</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">process</span><span class="p">.</span><span class="nx">env</span><span class="p">.</span><span class="nx">NATS_URL</span><span class="w"> </span><span class="o">??</span><span class="w"> </span><span class="s2">"nats://localhost:4222"</span><span class="p">;</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">nc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">connect</span><span class="p">({</span><span class="w"> </span><span class="nx">servers</span><span class="o">:</span><span class="w"> </span><span class="kt">url</span><span class="p">,</span><span class="w"> </span><span class="nx">name</span><span class="o">:</span><span class="w"> </span><span class="s2">"pricing"</span><span class="p">,</span><span class="w"> </span><span class="nx">maxReconnectAttempts</span><span class="o">:</span><span class="w"> </span><span class="o">-</span><span class="mf">1</span><span class="p">,</span><span class="w"> </span><span class="nx">waitOnFirstConnect</span><span class="o">:</span><span class="w"> </span><span class="kt">true</span><span class="w"> </span><span class="p">});</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">svc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nx">Svcm</span><span class="p">(</span><span class="nx">nc</span><span class="p">).</span><span class="nx">add</span><span class="p">({</span><span class="w"> </span><span class="nx">name</span><span class="o">:</span><span class="w"> </span><span class="s2">"pricing"</span><span class="p">,</span><span class="w"> </span><span class="nx">version</span><span class="o">:</span><span class="w"> </span><span class="s2">"1.0.0"</span><span class="w"> </span><span class="p">});</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">inflight</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nb">Set</span><span class="o">&lt;</span><span class="nb">Promise</span><span class="o">&lt;</span><span class="ow">void</span><span class="o">&gt;&gt;</span><span class="p">();</span>
+<span class="kd">function</span><span class="w"> </span><span class="nx">track</span><span class="p">(</span><span class="nx">work</span><span class="o">:</span><span class="w"> </span><span class="kt">Promise</span><span class="o">&lt;</span><span class="ow">void</span><span class="o">&gt;</span><span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="ow">void</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">p</span><span class="o">:</span><span class="w"> </span><span class="kt">Promise</span><span class="o">&lt;</span><span class="ow">void</span><span class="o">&gt;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">work</span>
+<span class="w">    </span><span class="p">.</span><span class="k">catch</span><span class="p">((</span><span class="nx">e</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nx">console</span><span class="p">.</span><span class="nx">error</span><span class="p">(</span><span class="nx">e</span><span class="p">))</span>
+<span class="w">    </span><span class="p">.</span><span class="k">finally</span><span class="p">(()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nx">inflight</span><span class="p">.</span><span class="ow">delete</span><span class="p">(</span><span class="nx">p</span><span class="p">));</span>
+<span class="w">  </span><span class="nx">inflight</span><span class="p">.</span><span class="nx">add</span><span class="p">(</span><span class="nx">p</span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="nx">svc</span><span class="p">.</span><span class="nx">addGroup</span><span class="p">(</span><span class="s2">"price"</span><span class="p">).</span><span class="nx">addEndpoint</span><span class="p">(</span><span class="s2">"get"</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="nx">err</span><span class="p">,</span><span class="w"> </span><span class="nx">msg</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">err</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="nx">console</span><span class="p">.</span><span class="nx">error</span><span class="p">(</span><span class="nx">err</span><span class="p">);</span>
+<span class="w">  </span><span class="nx">track</span><span class="p">((</span><span class="k">async</span><span class="w"> </span><span class="p">()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">try</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">msg</span><span class="p">.</span><span class="kt">string</span><span class="p">()</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s2">""</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="ow">void</span><span class="w"> </span><span class="nx">msg</span><span class="p">.</span><span class="nx">respondError</span><span class="p">(</span><span class="mf">400</span><span class="p">,</span><span class="w"> </span><span class="s2">"empty symbol"</span><span class="p">);</span>
+<span class="w">      </span><span class="k">await</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nb">Promise</span><span class="p">((</span><span class="nx">r</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nx">setTimeout</span><span class="p">(</span><span class="nx">r</span><span class="p">,</span><span class="w"> </span><span class="mf">50</span><span class="p">));</span><span class="w"> </span><span class="c1">// simulated I/O</span>
+<span class="w">      </span><span class="nx">msg</span><span class="p">.</span><span class="nx">respond</span><span class="p">(</span><span class="nb">JSON</span><span class="p">.</span><span class="nx">stringify</span><span class="p">({</span><span class="w"> </span><span class="nx">symbol</span><span class="o">:</span><span class="w"> </span><span class="kt">msg.string</span><span class="p">(),</span><span class="w"> </span><span class="nx">px</span><span class="o">:</span><span class="w"> </span><span class="kt">42</span><span class="w"> </span><span class="p">}));</span>
+<span class="w">    </span><span class="p">}</span><span class="w"> </span><span class="k">catch</span><span class="w"> </span><span class="p">(</span><span class="nx">e</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nx">console</span><span class="p">.</span><span class="nx">error</span><span class="p">(</span><span class="nx">e</span><span class="p">);</span>
+<span class="w">      </span><span class="nx">msg</span><span class="p">.</span><span class="nx">respondError</span><span class="p">(</span><span class="mf">500</span><span class="p">,</span><span class="w"> </span><span class="s2">"internal error"</span><span class="p">);</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">})());</span>
+<span class="p">});</span>
+
+<span class="kd">let</span><span class="w"> </span><span class="nx">stopping</span><span class="o">:</span><span class="w"> </span><span class="kt">Promise</span><span class="o">&lt;</span><span class="ow">void</span><span class="o">&gt;</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="kc">undefined</span><span class="p">;</span>
+<span class="kd">function</span><span class="w"> </span><span class="nx">shutdown</span><span class="p">()</span><span class="o">:</span><span class="w"> </span><span class="nb">Promise</span><span class="o">&lt;</span><span class="ow">void</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="nx">stopping</span><span class="w"> </span><span class="o">??=</span><span class="w"> </span><span class="p">(</span><span class="k">async</span><span class="w"> </span><span class="p">()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">await</span><span class="w"> </span><span class="nx">svc</span><span class="p">.</span><span class="nx">stop</span><span class="p">();</span><span class="w"> </span><span class="c1">// stop new requests</span>
+<span class="w">    </span><span class="k">await</span><span class="w"> </span><span class="nb">Promise</span><span class="p">.</span><span class="nx">all</span><span class="p">(</span><span class="nx">inflight</span><span class="p">);</span><span class="w"> </span><span class="c1">// finish and reply</span>
+<span class="w">    </span><span class="k">await</span><span class="w"> </span><span class="nx">nc</span><span class="p">.</span><span class="nx">drain</span><span class="p">();</span><span class="w"> </span><span class="c1">// flush and close</span>
+<span class="w">  </span><span class="p">})());</span>
+<span class="p">}</span>
+<span class="nx">process</span><span class="p">.</span><span class="nx">once</span><span class="p">(</span><span class="s2">"SIGINT"</span><span class="p">,</span><span class="w"> </span><span class="p">()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="ow">void</span><span class="w"> </span><span class="nx">shutdown</span><span class="p">());</span>
+<span class="nx">process</span><span class="p">.</span><span class="nx">once</span><span class="p">(</span><span class="s2">"SIGTERM"</span><span class="p">,</span><span class="w"> </span><span class="p">()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="ow">void</span><span class="w"> </span><span class="nx">shutdown</span><span class="p">());</span>
+<span class="k">await</span><span class="w"> </span><span class="nx">nc</span><span class="p">.</span><span class="nx">flush</span><span class="p">();</span>
+
+<span class="c1">// --- demo client (a separate connection, so it outlives the service) ---</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">client</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">connect</span><span class="p">({</span><span class="w"> </span><span class="nx">servers</span><span class="o">:</span><span class="w"> </span><span class="kt">url</span><span class="w"> </span><span class="p">});</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">ok</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">client</span><span class="p">.</span><span class="nx">request</span><span class="p">(</span><span class="s2">"price.get"</span><span class="p">,</span><span class="w"> </span><span class="s2">"SPX"</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">timeout</span><span class="o">:</span><span class="w"> </span><span class="kt">2000</span><span class="w"> </span><span class="p">});</span>
+<span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="nx">ServiceError</span><span class="p">.</span><span class="nx">toServiceError</span><span class="p">(</span><span class="nx">ok</span><span class="p">)</span><span class="o">?</span><span class="p">.</span><span class="nx">message</span><span class="w"> </span><span class="o">??</span><span class="w"> </span><span class="nx">ok</span><span class="p">.</span><span class="kt">string</span><span class="p">());</span>
+<span class="kd">const</span><span class="w"> </span><span class="nx">bad</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">client</span><span class="p">.</span><span class="nx">request</span><span class="p">(</span><span class="s2">"price.get"</span><span class="p">,</span><span class="w"> </span><span class="s2">""</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">timeout</span><span class="o">:</span><span class="w"> </span><span class="kt">2000</span><span class="w"> </span><span class="p">});</span>
+<span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">(</span><span class="nx">ServiceError</span><span class="p">.</span><span class="nx">toServiceError</span><span class="p">(</span><span class="nx">bad</span><span class="p">)</span><span class="o">?</span><span class="p">.</span><span class="nx">code</span><span class="p">);</span><span class="w"> </span><span class="c1">// 400</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">pending</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">client</span><span class="p">.</span><span class="nx">request</span><span class="p">(</span><span class="s2">"price.get"</span><span class="p">,</span><span class="w"> </span><span class="s2">"VIX"</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">timeout</span><span class="o">:</span><span class="w"> </span><span class="kt">2000</span><span class="w"> </span><span class="p">});</span>
+<span class="k">await</span><span class="w"> </span><span class="nx">client</span><span class="p">.</span><span class="nx">flush</span><span class="p">();</span>
+<span class="k">await</span><span class="w"> </span><span class="ow">new</span><span class="w"> </span><span class="nb">Promise</span><span class="p">((</span><span class="nx">r</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nx">setTimeout</span><span class="p">(</span><span class="nx">r</span><span class="p">,</span><span class="w"> </span><span class="mf">10</span><span class="p">));</span>
+<span class="nx">process</span><span class="p">.</span><span class="nx">kill</span><span class="p">(</span><span class="nx">process</span><span class="p">.</span><span class="nx">pid</span><span class="p">,</span><span class="w"> </span><span class="s2">"SIGTERM"</span><span class="p">);</span><span class="w"> </span><span class="c1">// arrives while the request is in flight</span>
+<span class="nx">console</span><span class="p">.</span><span class="nx">log</span><span class="p">((</span><span class="k">await</span><span class="w"> </span><span class="nx">pending</span><span class="p">).</span><span class="kt">string</span><span class="p">());</span>
+<span class="k">await</span><span class="w"> </span><span class="nx">nc</span><span class="p">.</span><span class="nx">closed</span><span class="p">();</span>
+<span class="k">await</span><span class="w"> </span><span class="nx">client</span><span class="p">.</span><span class="nx">drain</span><span class="p">();</span></code></pre></figure>
+<p>For a plain queue subscriber use the same pattern with <code>sub.drain()</code> in place of <code>svc.stop()</code>.</p>
+<h2 id="browser-websocket">Browser (WebSocket)</h2>
+<ul>
+<li>Server needs a <code>websocket</code> listener (<a href="01-server-and-security.html#websocket">01</a>).</li>
+<li>MUST give <code>wsconnect</code> an explicit scheme and port: its default port is 443 (80 for <code>ws://</code>), not a NATS port. Use <code>wss://</code> outside local development.</li>
+<li>MUST NOT ship shared or privileged credentials to a browser. Issue per-user, subscribe-mostly permissions and set <code>inboxPrefix</code> to match.</li>
+<li><code>import</code> from <code>@nats-io/nats-core</code>, not <code>transport-node</code>.</li>
+<li>In React, create one connection per app, and drain it on teardown; do not connect inside a render.</li>
+<li>Status: <code>wsconnect</code> was run from Node 22, and an <code>esbuild --platform=browser</code> bundle of core, jetstream and kv builds. Not run in a real browser.</li>
+</ul>
+<figure class="code"><figcaption>TypeScript</figcaption><pre class="hl"><code><span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">wsconnect</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s2">"@nats-io/nats-core"</span><span class="p">;</span>
+
+<span class="k">export</span><span class="w"> </span><span class="k">async</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">watchPrices</span><span class="p">(</span><span class="nx">url</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">,</span><span class="w"> </span><span class="nx">onPrice</span><span class="o">:</span><span class="w"> </span><span class="p">(</span><span class="nx">subject</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">,</span><span class="w"> </span><span class="nx">px</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="ow">void</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">nc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">wsconnect</span><span class="p">({</span><span class="w"> </span><span class="nx">servers</span><span class="o">:</span><span class="w"> </span><span class="kt">url</span><span class="p">,</span><span class="w"> </span><span class="nx">maxReconnectAttempts</span><span class="o">:</span><span class="w"> </span><span class="o">-</span><span class="mf">1</span><span class="w"> </span><span class="p">});</span><span class="w"> </span><span class="c1">// "wss://nats.example.com:8443"</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">sub</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">nc</span><span class="p">.</span><span class="nx">subscribe</span><span class="p">(</span><span class="s2">"prices.&gt;"</span><span class="p">);</span>
+<span class="w">  </span><span class="ow">void</span><span class="w"> </span><span class="p">(</span><span class="k">async</span><span class="w"> </span><span class="p">()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">for</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="p">(</span><span class="kd">const</span><span class="w"> </span><span class="nx">m</span><span class="w"> </span><span class="k">of</span><span class="w"> </span><span class="nx">sub</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="k">try</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">onPrice</span><span class="p">(</span><span class="nx">m</span><span class="p">.</span><span class="nx">subject</span><span class="p">,</span><span class="w"> </span><span class="nx">m</span><span class="p">.</span><span class="nx">json</span><span class="o">&lt;</span><span class="p">{</span><span class="w"> </span><span class="nx">px</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="w"> </span><span class="p">}</span><span class="o">&gt;</span><span class="p">().</span><span class="nx">px</span><span class="p">);</span><span class="w"> </span><span class="p">}</span>
+<span class="w">      </span><span class="k">catch</span><span class="w"> </span><span class="p">(</span><span class="nx">e</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">console</span><span class="p">.</span><span class="nx">error</span><span class="p">(</span><span class="s2">"bad message"</span><span class="p">,</span><span class="w"> </span><span class="nx">e</span><span class="p">);</span><span class="w"> </span><span class="p">}</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">})();</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nx">nc</span><span class="p">.</span><span class="nx">drain</span><span class="p">();</span><span class="w"> </span><span class="c1">// call on teardown</span>
+<span class="p">}</span></code></pre></figure>
+<p>High-rate feeds: keep only the latest value per subject and render on a timer or animation frame, not per message.</p>
+<h2 id="sources">Sources</h2>
+<ul>
+<li>https://github.com/nats-io/nats.js</li>
+<li>https://github.com/nats-io/nats.js/blob/main/migration.md</li>
+<li>https://registry.npmjs.org/@nats-io/transport-node</li>
+<li>https://registry.npmjs.org/@nats-io/nats-core</li>
+<li>https://registry.npmjs.org/@nats-io/jetstream</li>
+<li>https://registry.npmjs.org/@nats-io/kv</li>
+<li>https://registry.npmjs.org/@nats-io/services</li>
+<li>https://registry.npmjs.org/nats</li>
+<li>https://registry.npmjs.org/nats.ws</li>
+<li>https://docs.nats.io/running-a-nats-service/configuration/websocket/websocket_conf</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in nats/.</footer>
+</body>
+</html>

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>React Compiler (1.0)</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="components-state-effects.html">Components & Effects</a><a href="async-data-and-forms.html">Async & Forms</a><a href="newer-apis.html">Newer APIs</a><a href="react-compiler.html" aria-current="page">Compiler</a><a href="tooling-setup.html">Tooling</a><a href="react-doctor.html">react-doctor</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="react-compiler-1-0">React Compiler (1.0)</h1>
+<p>Read when: deciding about memoization, fixing a performance problem, or a component misbehaves or is skipped.</p>
+<p>First check <code>vite.config.ts</code> for <code>reactCompilerPreset</code> or <code>react({ compiler })</code>. It is <strong>not</strong> on by default (nor in the Vite template). Setup: <a href="tooling-setup.html">tooling-setup.md</a>.</p>
+<h2 id="what-it-changes">What it changes</h2>
+<ul>
+<li>At build time, memoizes values, callbacks and JSX inside components and Hooks, including inline arrows.</li>
+<li>Applies the equivalent of <code>memo</code> to components, so unrelated parent updates skip children.</li>
+<li>Default <code>compilationMode: 'infer'</code>: compiles <code>"use memo"</code> functions, plus PascalCase or <code>use*</code> functions that create JSX or call Hooks.</li>
+</ul>
+<h2 id="what-it-does-not-change">What it does not change</h2>
+<ul>
+<li>Plain utility functions are not memoized.</li>
+<li>Caches are not shared between components or Hooks: the same costly call in two places runs twice.</li>
+<li>It does not make impure code correct. Rules of React still apply.</li>
+<li>It does not replace good structure: derive in render, keep state local, no needless Effects.</li>
+<li>Code it cannot safely compile is skipped silently by default; the build still passes.</li>
+</ul>
+<h2 id="rules">Rules</h2>
+<ul>
+<li>Do: write plain code. Don't: wrap new values in <code>useMemo</code>/<code>useCallback</code>/<code>memo</code> by reflex.</li>
+<li>Do: keep manual memoization where you need exact control, typically a value used as an Effect dependency.</li>
+<li>Do: leave existing memoization alone unless asked; removing it can change compiled output, so test.</li>
+<li>Don't: rely on memoization for correctness (Effects that only work if a reference is stable, reference-equality caching).</li>
+<li>Profile before adding manual memoization or a module-level cache.</li>
+<li>Compiler off: add memoization only for measured problems.</li>
+</ul>
+<figure class="code"><figcaption>TSX</figcaption><pre class="hl"><code><span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">useState</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react'</span><span class="p">;</span>
+
+<span class="kd">interface</span><span class="w"> </span><span class="nx">Row</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">id</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">;</span><span class="w"> </span><span class="nx">label</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="p">}</span>
+
+<span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">Search</span><span class="p">({</span><span class="w"> </span><span class="nx">rows</span><span class="p">,</span><span class="w"> </span><span class="nx">onPick</span><span class="w"> </span><span class="p">}</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">rows</span><span class="o">:</span><span class="w"> </span><span class="kt">readonly</span><span class="w"> </span><span class="nx">Row</span><span class="p">[];</span><span class="w"> </span><span class="nx">onPick</span><span class="o">:</span><span class="w"> </span><span class="p">(</span><span class="nx">id</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="ow">void</span><span class="w"> </span><span class="p">})</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="p">[</span><span class="nx">query</span><span class="p">,</span><span class="w"> </span><span class="nx">setQuery</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useState</span><span class="p">(</span><span class="s1">''</span><span class="p">);</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">matches</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">rows</span><span class="p">.</span><span class="nx">filter</span><span class="p">((</span><span class="nx">row</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nx">row</span><span class="p">.</span><span class="nx">label</span><span class="p">.</span><span class="nx">includes</span><span class="p">(</span><span class="nx">query</span><span class="p">));</span><span class="w"> </span><span class="c1">// no useMemo</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="p">&lt;&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">input</span><span class="w"> </span><span class="na">aria-label</span><span class="o">=</span><span class="s">"Search"</span><span class="w"> </span><span class="na">value</span><span class="o">=</span><span class="p">{</span><span class="nx">query</span><span class="p">}</span><span class="w"> </span><span class="na">onChange</span><span class="o">=</span><span class="p">{(</span><span class="nx">e</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">setQuery</span><span class="p">(</span><span class="nx">e</span><span class="p">.</span><span class="nx">target</span><span class="p">.</span><span class="nx">value</span><span class="p">);</span><span class="w"> </span><span class="p">}}</span><span class="w"> </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">{</span><span class="nx">matches</span><span class="p">.</span><span class="nx">map</span><span class="p">((</span><span class="nx">row</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">(</span>
+<span class="w">        </span><span class="p">&lt;</span><span class="nt">button</span><span class="w"> </span><span class="na">key</span><span class="o">=</span><span class="p">{</span><span class="nx">row</span><span class="p">.</span><span class="nx">id</span><span class="p">}</span><span class="w"> </span><span class="na">onClick</span><span class="o">=</span><span class="p">{()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">onPick</span><span class="p">(</span><span class="nx">row</span><span class="p">.</span><span class="nx">id</span><span class="p">);</span><span class="w"> </span><span class="p">}}&gt;{</span><span class="nx">row</span><span class="p">.</span><span class="nx">label</span><span class="p">}&lt;/</span><span class="nt">button</span><span class="p">&gt;</span>
+<span class="w">      </span><span class="p">))}</span>
+<span class="w">    </span><span class="p">&lt;/&gt;</span>
+<span class="w">  </span><span class="p">);</span>
+<span class="p">}</span></code></pre></figure>
+<h2 id="skips-and-lint">Skips and lint</h2>
+<p>Fix these <code>react-hooks/*</code> reports instead of suppressing them; the compiler skips the offending component or Hook:</p>
+<ul>
+<li><code>refs</code>, <code>purity</code>, <code>immutability</code>, <code>globals</code>: render must be pure.</li>
+<li><code>static-components</code>: no component definitions inside components.</li>
+<li><code>set-state-in-render</code>, <code>set-state-in-effect</code>: derive or move to a handler.</li>
+<li><code>preserve-manual-memoization</code>: fix the deps of existing <code>useMemo</code>/<code>useCallback</code>.</li>
+<li><code>incompatible-library</code>: e.g. react-hook-form <code>watch()</code> (use <code>useWatch</code>), TanStack Table <code>useReactTable</code>.</li>
+</ul>
+<p>MobX <code>observer</code> is also incompatible and the linter does not detect it.</p>
+<h2 id="directives">Directives</h2>
+<ul>
+<li>First statement in the function (or file); ordinary quotes, not backticks.</li>
+<li><code>"use memo"</code>: opt in. Needed in <code>annotation</code> mode; rarely otherwise (fix the naming instead).</li>
+<li><code>"use no memo"</code>: temporary opt-out that beats every mode. Always add the reason.</li>
+</ul>
+<figure class="code"><figcaption>TSX</figcaption><pre class="hl"><code><span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">LegacyChart</span><span class="p">({</span><span class="w"> </span><span class="nx">points</span><span class="w"> </span><span class="p">}</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">points</span><span class="o">:</span><span class="w"> </span><span class="kt">readonly</span><span class="w"> </span><span class="kt">number</span><span class="p">[]</span><span class="w"> </span><span class="p">})</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="s1">'use no memo'</span><span class="p">;</span><span class="w"> </span><span class="c1">// TODO(#123): mutates chart instance during render</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">svg</span><span class="w"> </span><span class="na">aria-label</span><span class="o">=</span><span class="p">{</span><span class="sb">`</span><span class="si">${</span><span class="nb">String</span><span class="p">(</span><span class="nx">points</span><span class="p">.</span><span class="nx">length</span><span class="p">)</span><span class="si">}</span><span class="sb"> points`</span><span class="p">}</span><span class="w"> </span><span class="p">/&gt;;</span>
+<span class="p">}</span></code></pre></figure>
+<h2 id="verify-and-debug">Verify and debug</h2>
+<ul>
+<li>React DevTools shows a "Memo ✨" badge; build output imports <code>react/compiler-runtime</code>.</li>
+<li>Suspected miscompile: add <code>"use no memo"</code>. If the bug disappears, look for a Rules of React violation the linter missed.</li>
+<li>To list skipped functions, pass a <code>logger</code> temporarily:</li>
+</ul>
+<figure class="code"><figcaption>TypeScript</figcaption><pre class="hl"><code><span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">reactCompilerPreset</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'@vitejs/plugin-react'</span><span class="p">;</span>
+
+<span class="k">export</span><span class="w"> </span><span class="kd">const</span><span class="w"> </span><span class="nx">compilerPreset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">reactCompilerPreset</span><span class="p">({</span>
+<span class="w">  </span><span class="nx">logger</span><span class="o">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">logEvent</span><span class="p">(</span><span class="nx">filename</span><span class="p">,</span><span class="w"> </span><span class="nx">event</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">event</span><span class="p">.</span><span class="nx">kind</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'CompileError'</span><span class="p">)</span><span class="w"> </span><span class="nx">console</span><span class="p">.</span><span class="nx">warn</span><span class="p">(</span><span class="s1">'Compiler skipped'</span><span class="p">,</span><span class="w"> </span><span class="nx">filename</span><span class="p">);</span>
+<span class="w">    </span><span class="p">},</span>
+<span class="w">  </span><span class="p">},</span>
+<span class="p">});</span></code></pre></figure>
+<h2 id="options-worth-knowing">Options worth knowing</h2>
+<ul>
+<li><code>compilationMode</code>: <code>'infer'</code> (default), <code>'annotation'</code> (gradual adoption), <code>'all'</code> (not recommended), <code>'syntax'</code> (Flow only).</li>
+<li><code>panicThreshold</code>: keep the default <code>'none'</code> (skip, don't fail the build).</li>
+<li><code>target</code>: only for React 17/18 (with <code>react-compiler-runtime</code>). Not needed here.</li>
+</ul>
+<h2 id="sources">Sources</h2>
+<ul>
+<li><a class="ext" href="https://react.dev/learn/react-compiler/introduction">https://react.dev/learn/react-compiler/introduction</a></li>
+<li><a class="ext" href="https://react.dev/learn/react-compiler/installation">https://react.dev/learn/react-compiler/installation</a></li>
+<li><a class="ext" href="https://react.dev/learn/react-compiler/debugging">https://react.dev/learn/react-compiler/debugging</a></li>
+<li><a class="ext" href="https://react.dev/reference/react-compiler/configuration">https://react.dev/reference/react-compiler/configuration</a></li>
+<li><a class="ext" href="https://react.dev/reference/react-compiler/compilationMode">https://react.dev/reference/react-compiler/compilationMode</a></li>
+<li><a class="ext" href="https://react.dev/reference/react-compiler/directives/use-no-memo">https://react.dev/reference/react-compiler/directives/use-no-memo</a></li>
+<li><a class="ext" href="https://react.dev/reference/eslint-plugin-react-hooks">https://react.dev/reference/eslint-plugin-react-hooks</a></li>
+<li><a class="ext" href="https://react.dev/reference/react/memo">https://react.dev/reference/react/memo</a></li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in react19/.</footer>
+</body>
+</html>

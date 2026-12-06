@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NATS implementation guide: index</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html" aria-current="page">Index</a><a href="01-server-and-security.html">01 Server &amp; Security</a><a href="02-core-nats.html">02 Core NATS</a><a href="03-python-client.html">03 Python</a><a href="04-jetstream-concepts.html">04 JS Concepts</a><a href="05-jetstream-streams-and-publishing.html">05 Streams</a><a href="06-jetstream-consumers.html">06 Consumers</a><a href="07-jetstream-patterns.html">07 Patterns</a><a href="08-kv-objectstore-services.html">08 KV &amp; Services</a><a href="09-typescript.html">09 TypeScript</a><a href="10-testing-and-operations.html">10 Testing &amp; Ops</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="nats-implementation-guide-index">NATS implementation guide: index</h1>
+<p>Python first, some TypeScript. Checked 2026-12-05 against nats-server 2.15.3, nats-py 2.17.0 and <code>@nats-io/*</code> 3.5.0.</p>
+<h2 id="how-a-coding-agent-uses-this-set">How a coding agent uses this set</h2>
+<ol>
+<li>Read this file first. Then read <strong>only</strong> the files listed for your task. Do not load all ten.</li>
+<li>Follow MUST / MUST NOT rules. If a project must break one, say so and why.</li>
+<li>Blocks starting <code># file:</code> / <code>// file:</code> are complete programs run against a local server. Other blocks are fragments.</li>
+<li><strong>Demo programs delete and recreate streams and buckets.</strong> Run them only against a throwaway local server. Never copy the reset code into a service.</li>
+<li>Demos cut corners (plain <code>connect</code>, few stream limits, provisioning inside the program). For services use the factory in <a href="03-python-client.html#configuration-and-connection-factory">03</a> and the runtime and shutdown in <a href="02-core-nats.html#production-connection-and-shutdown">02</a>.</li>
+<li>Do not fill gaps from memory: check <a href="#unverified">Unverified</a>, then the installed library source or official docs.</li>
+</ol>
+<h2 id="task---file">Task -&gt; file</h2>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Read</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Choose core NATS, JetStream, KV or services</td>
+<td><a href="04-jetstream-concepts.html">04</a>, <a href="02-core-nats.html">02</a></td>
+</tr>
+<tr>
+<td>Subjects, pub/sub, queue groups, request-reply</td>
+<td><a href="02-core-nats.html">02</a></td>
+</tr>
+<tr>
+<td>Python project layout, connection, schemas, errors, asyncio, library choice</td>
+<td><a href="03-python-client.html">03</a></td>
+</tr>
+<tr>
+<td>Create or change streams; publish, dedup, concurrency, TTL, batches, schedules</td>
+<td><a href="05-jetstream-streams-and-publishing.html">05</a></td>
+</tr>
+<tr>
+<td>Write a worker; acks, retries, backoff, fetch, lag, push, ordered</td>
+<td><a href="06-jetstream-consumers.html">06</a></td>
+</tr>
+<tr>
+<td>Long jobs, dead letters, fan-out, idempotency, replay, outbox</td>
+<td><a href="07-jetstream-patterns.html">07</a></td>
+</tr>
+<tr>
+<td>KV, locks and leases, large payloads, <code>nats.micro</code></td>
+<td><a href="08-kv-objectstore-services.html">08</a></td>
+</tr>
+<tr>
+<td>TypeScript (Node, browser)</td>
+<td><a href="09-typescript.html">09</a> (plus <a href="04-jetstream-concepts.html">04</a> for concepts)</td>
+</tr>
+<tr>
+<td>Server config, TLS, auth, permissions, cluster, upgrades, Compose</td>
+<td><a href="01-server-and-security.html">01</a></td>
+</tr>
+<tr>
+<td>Tests, monitoring, debugging, graceful shutdown, AWS and Lambda</td>
+<td><a href="10-testing-and-operations.html">10</a></td>
+</tr>
+</tbody>
+</table>
+<h2 id="jetstream-reading-order">JetStream reading order</h2>
+<ol>
+<li><a href="04-jetstream-concepts.html">04 concepts</a>: streams, consumers, retention, acks, delivery guarantees, durability, design decisions.</li>
+<li><a href="05-jetstream-streams-and-publishing.html">05 streams and publishing</a>.</li>
+<li><a href="06-jetstream-consumers.html">06 consumers</a>.</li>
+<li><a href="07-jetstream-patterns.html">07 patterns</a>: start from the closest pattern, do not invent one.</li>
+<li><a href="10-testing-and-operations.html">10 testing and operations</a>. <a href="08-kv-objectstore-services.html">08</a> if you need KV or Object Store.</li>
+</ol>
+<h2 id="non-negotiable-rules">Non-negotiable rules</h2>
+<p>Connection and core:</p>
+<ul>
+<li>One named, long-lived connection per process; <code>error_cb</code> set; <code>max_reconnect_attempts=-1</code>; <code>connect</code> inside <code>asyncio.wait_for</code>; unexpected close exits non-zero. <a href="02-core-nats.html#production-connection-and-shutdown">02</a></li>
+<li>Core NATS is at-most-once. Work that must not be lost uses JetStream. <a href="02-core-nats.html#core-or-jetstream">02</a></li>
+<li>Validate every value put into a subject token, and every inbound payload. <a href="02-core-nats.html#subjects">02</a>, <a href="03-python-client.html#serialization-and-schemas">03</a></li>
+<li>Headers plus body must fit <code>max_payload</code>; large data goes to Object Store. <a href="02-core-nats.html#headers-and-payload-limits">02</a></li>
+<li>Never block the event loop; bound concurrency; keep task references. <a href="03-python-client.html#asyncio-rules">03</a></li>
+</ul>
+<p>JetStream:</p>
+<ul>
+<li>Publish with <code>js.publish</code> and await the PubAck; retry only with the same business-derived <code>Nats-Msg-Id</code>. <a href="05-jetstream-streams-and-publishing.html#5-publish-with-ack">05</a></li>
+<li>Every production stream is bounded (<code>max_bytes</code> and/or <code>max_age</code>); work queues use <code>discard=new</code>. <a href="05-jetstream-streams-and-publishing.html#3-limits-and-discard">05</a></li>
+<li>A provisioning job owns streams and consumers, and sends the full config. Services bind (<code>pull_subscribe_bind</code>). <a href="05-jetstream-streams-and-publishing.html#4-provisioning-and-updates">05</a>, <a href="06-jetstream-consumers.html#3-consumerconfig">06</a></li>
+<li>Pull consumers, explicit ack <strong>after</strong> the work, idempotent handlers. Never claim exactly-once. <a href="04-jetstream-concepts.html#8-delivery-guarantees">04</a></li>
+<li>Heartbeat long jobs with <code>in_progress()</code> and bound them with a timeout; failures use <code>nak(delay=...)</code>. <a href="06-jetstream-consumers.html#6-ackwait-heartbeats-backoff-maxdeliver-maxackpending">06</a></li>
+<li>Finite <code>max_deliver</code> plus <strong>both</strong> dead-letter paths: handler failure, and the <code>MAX_DELIVERIES</code> advisory (it can wait for a later pull). <a href="07-jetstream-patterns.html#2-retries-and-dead-letter-stream">07</a></li>
+<li>Every long-running fetch loop carries the #1113 <code>CancelledError</code> guard. <a href="06-jetstream-consumers.html#8-a-robust-worker">06</a></li>
+<li>Shutdown: stop fetching, finish and settle jobs, <code>unsubscribe()</code> pull subscriptions, then <code>nc.drain()</code>. <a href="06-jetstream-consumers.html#11-graceful-shutdown-and-the-drain-trap">06</a></li>
+<li>Durations are <strong>seconds</strong> in nats-py, <strong>nanoseconds</strong> in <code>@nats-io/jetstream</code>. <a href="05-jetstream-streams-and-publishing.html#2-streamconfig-fields">05</a>, <a href="09-typescript.html#typescript-traps-must--must-not">09</a></li>
+</ul>
+<p>Security and testing:</p>
+<ul>
+<li>Pinned, patched server; TLS; one least-privilege user and inbox prefix per service; monitoring and route ports private. <a href="01-server-and-security.html">01</a></li>
+<li>Test against a real <code>nats-server</code>, including redelivery, duplicates, poison messages, permissions and restart. <a href="10-testing-and-operations.html#testing-rules">10</a></li>
+</ul>
+<h2 id="version-pins">Version pins</h2>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Pin</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>nats-server</td>
+<td><code>2.15.3</code> (maintained previous line: <code>2.14.10</code>); image <code>nats:2.15.3-alpine</code>; Helm chart 2.15.3</td>
+</tr>
+<tr>
+<td>Python</td>
+<td><code>&gt;=3.11</code> for this code; only 3.13 was tested, so deploy 3.13</td>
+</tr>
+<tr>
+<td>Python packages</td>
+<td><code>nats-py[nkeys]==2.17.0</code> (add <code>aiohttp</code> extra for WebSocket), <code>pydantic==2.14.4</code></td>
+</tr>
+<tr>
+<td>Python tests</td>
+<td><code>pytest==9.2.0</code>, <code>pytest-asyncio==1.5.0</code></td>
+</tr>
+<tr>
+<td>TypeScript</td>
+<td><code>@nats-io/{transport-node,nats-core,jetstream,kv,obj,services}</code> <code>3.5.0</code>; Node &gt;= 22; <code>typescript</code> 7.0.2; <code>vitest</code> 5.1.2</td>
+</tr>
+</tbody>
+</table>
+<h2 id="library-choice">Library choice</h2>
+<ul>
+<li><strong>Python: <code>nats-py</code>.</strong> <code>faststream[nats]==0.7.9</code> only if the team wants the framework: pin <code>nats-py==2.16.0</code> with it and set <code>ack_policy</code> on every subscriber. The <code>nats-core</code> / <code>nats-jetstream</code> rewrite is Beta: experiments only. <a href="03-python-client.html#library-choice">03</a></li>
+<li><strong>TypeScript: <code>@nats-io/transport-node</code></strong> (Node) or <code>wsconnect</code> from <code>@nats-io/nats-core</code> (browser), plus <code>@nats-io/jetstream</code>, <code>kv</code>, <code>obj</code>, <code>services</code>. Never <code>nats</code> 2.x or <code>nats.ws</code> (deprecated). <a href="09-typescript.html#libraries">09</a></li>
+</ul>
+<h2 id="known-client-bugs-and-traps">Known client bugs and traps</h2>
+<table>
+<thead>
+<tr>
+<th>Client</th>
+<th>Problem</th>
+<th>Workaround</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>nats-py 2.17.0</td>
+<td><code>publish_async</code>: a rejected publish never resolves its future; <code>publish_async_completed()</code> hangs</td>
+<td>wait with a timeout, <code>cancel()</code> unfinished, treat as failed (<a href="05-jetstream-streams-and-publishing.html#8-concurrent-publishing">05</a>)</td>
+</tr>
+<tr>
+<td>nats-py 2.17.0</td>
+<td><code>fetch(1)</code> can raise a spurious <code>CancelledError</code> after a server shutdown (#1113)</td>
+<td>guard: re-raise only if <code>current_task().cancelling()</code> (<a href="06-jetstream-consumers.html#7-fetching">06</a>)</td>
+</tr>
+<tr>
+<td>nats-py</td>
+<td>headers pushing a message over <code>max_payload</code> close the connection for good</td>
+<td>check headers plus body (<a href="02-core-nats.html#headers-and-payload-limits">02</a>)</td>
+</tr>
+<tr>
+<td>nats-py</td>
+<td>after an empty <code>fetch</code>, <code>nc.drain()</code> blocks for <code>drain_timeout</code></td>
+<td><code>unsubscribe()</code> first (<a href="06-jetstream-consumers.html#11-graceful-shutdown-and-the-drain-trap">06</a>)</td>
+</tr>
+<tr>
+<td>nats-py</td>
+<td>during <code>nc.drain()</code>, <code>request</code>, <code>js.publish</code>, <code>ack_sync</code> from handlers time out</td>
+<td>drain subscriptions, finish handlers, then connection (<a href="02-core-nats.html#production-connection-and-shutdown">02</a>)</td>
+</tr>
+<tr>
+<td>nats-py</td>
+<td><code>connect()</code> can block forever</td>
+<td><code>asyncio.wait_for</code></td>
+</tr>
+<tr>
+<td>nats-py</td>
+<td>ordered consumer started <code>BY_START_TIME</code> stops after a reset (#1094)</td>
+<td>start by sequence (<a href="06-jetstream-consumers.html#12-push-and-ordered-consumers-lag">06</a>)</td>
+</tr>
+<tr>
+<td>nats-py</td>
+<td>KV with <code>limit_marker_ttl</code>: expired key returns <code>value=None</code></td>
+<td>treat as absent (<a href="08-kv-objectstore-services.html#kv-ttl-and-leases">08</a>)</td>
+</tr>
+<tr>
+<td>nats-py</td>
+<td>Object Store <code>get</code> hangs if chunks are gone</td>
+<td><code>asyncio.wait_for</code> (<a href="08-kv-objectstore-services.html#object-store-claim-check">08</a>)</td>
+</tr>
+<tr>
+<td><code>nats.micro</code></td>
+<td><code>stop()</code> before drain loses requests; exceptions leak to callers</td>
+<td>drain the connection; catch in handlers (<a href="08-kv-objectstore-services.html#services-natsmicro">08</a>)</td>
+</tr>
+<tr>
+<td>FastStream 0.7.9 + nats-py 2.17.0</td>
+<td>pull subscriber stops after a server restart</td>
+<td><code>nats-py==2.16.0</code></td>
+</tr>
+<tr>
+<td>nats-jetstream 0.3.0</td>
+<td><code>backoff</code> is read as nanoseconds</td>
+<td>pass nanosecond integers</td>
+</tr>
+<tr>
+<td>nats.js</td>
+<td>core publishes while disconnected are silently dropped</td>
+<td>JetStream publish for anything that matters</td>
+</tr>
+<tr>
+<td>nats.js</td>
+<td>drain does not await async handlers</td>
+<td>track promises (<a href="09-typescript.html#service-with-graceful-shutdown">09</a>)</td>
+</tr>
+</tbody>
+</table>
+<p>Re-test these, and drop workarounds, when upgrading a client.</p>
+<h2 id="unverified">Unverified</h2>
+<p>Check these yourself before relying on them. &quot;Verified&quot; elsewhere means one local machine.</p>
+<ul>
+<li><strong>Clusters</strong> beyond a local 3-node check: replica behaviour under failure, leader elections, rolling restart and upgrade, lame duck, mirrors and sources across servers.</li>
+<li><strong>Containers and orchestration:</strong> Docker, Compose (config parsed only), Helm, testcontainers, Kubernetes.</li>
+<li><strong>AWS:</strong> hosting advice and real Lambda (only a local simulation). <strong>Browser:</strong> never run in a real one.</li>
+<li><strong><code>nats</code> CLI command syntax.</strong> Prometheus exporter and tracing.</li>
+<li><strong>Auth:</strong> JWT/operator mode and <code>.creds</code>, auth callout, <code>verify_and_map</code>, <code>handshake_first</code>, bcrypt tooling, leafnodes, gateways, MQTT. Advisory-forwarder permissions.</li>
+<li><strong>Durability:</strong> no power-loss testing; whether the other Jepsen 2.12.1 findings are fixed.</li>
+<li><strong>Features:</strong> fast batch publish, async persist mode's effect, schedules across restarts, orbit.py behaviour.</li>
+<li><strong>Security advisories</strong> 2026-20, -21, -25 to -27 were not read.</li>
+<li>Anything released after 2026-12-05.</li>
+</ul>
+<h2 id="for-the-human-adding-this-to-a-project">For the human: adding this to a project</h2>
+<ol>
+<li>
+<p>Copy <code>INDEX.md</code> and the ten numbered files into <code>docs/nats/</code> in your repository (keep the names: links are relative).</p>
+</li>
+<li>
+<p>Add this line to the project's <code>CLAUDE.md</code>:</p>
+<figure class="code"><figcaption>Markdown</figcaption><pre class="hl"><code>Before any NATS or JetStream work, read docs/nats/INDEX.md, then only the files it lists for the task.</code></pre></figure>
+</li>
+<li>
+<p>Keep it a plain path. Do not <code>@</code>-import the files: that would load them into every session.</p>
+</li>
+<li>
+<p>When you upgrade the server or a client, re-check the pins, the known bugs and the unverified list.</p>
+</li>
+</ol>
+</main>
+<footer>Generated from the Markdown sources in nats/.</footer>
+</body>
+</html>

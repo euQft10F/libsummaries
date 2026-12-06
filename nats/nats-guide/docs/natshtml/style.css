@@ -1,0 +1,83 @@
+
+:root { --ink:#111; --muted:#555; --line:#d0d7de; --heading:#ca142a; --link:#0550ae; --tint:#f2f2f2; --code-bg:#f6f8fa; }
+* { box-sizing: border-box; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { margin:0; background:#fff; color:var(--ink); font:16px/1.55 "Segoe UI", system-ui, sans-serif; }
+nav, main, footer { max-width:56rem; margin:0 auto; padding:0 1.25rem; }
+nav { border-top:4px solid var(--ink); display:flex; flex-wrap:wrap; gap:.25rem 1rem; padding-top:.75rem; padding-bottom:.75rem;
+      border-bottom:1px solid var(--line); font-size:.9rem; }
+nav a[aria-current] { text-decoration:underline; text-underline-offset:.3em; font-weight:600; }
+nav button { margin-left:auto; font:inherit; cursor:pointer; color:#fff; background:var(--ink);
+             border:0; border-radius:4px; padding:.1rem .8rem; }
+nav a { color:var(--ink); }
+a { color:var(--link); text-decoration:none; }
+a:hover { text-decoration:underline; }
+a.ext { overflow-wrap:anywhere; }
+h1 { font-size:1.8rem; line-height:1.25; border-bottom:3px solid var(--heading); padding-bottom:.3rem; color:var(--heading); }
+h2 { font-size:1.3rem; margin-top:1.8em; border-bottom:1px solid var(--line); padding-bottom:.2rem; color:var(--heading); }
+h1 code, h2 code { color:inherit; }
+li { margin:.2em 0; }
+code { font-family:"Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace; font-size:.88em; }
+:not(pre) > code { background:var(--tint); border-radius:3px; padding:.08em .3em; overflow-wrap:break-word; }
+table { width:100%; border-collapse:collapse; margin:1em 0; font-size:.93rem; }
+th, td { border:1px solid var(--line); padding:.4rem .6rem; text-align:left; vertical-align:top; }
+th { background:var(--tint); color:var(--ink); }
+.code { margin:1em 0; border:1px solid var(--line); border-radius:6px; background:var(--code-bg); }
+.code figcaption { padding:.15rem .75rem; border-bottom:1px solid var(--line); color:var(--muted);
+                   font-size:.75rem; text-align:right; }
+.code pre { margin:0; padding:.75rem .9rem; white-space:pre-wrap; overflow-wrap:anywhere;
+            line-height:1.4; tab-size:2; }
+.code code { font-size:.85rem; }
+.code pre.hl { background:transparent; }
+footer { color:var(--muted); font-size:.8rem; padding-top:2rem; padding-bottom:2rem; }
+
+@page { size:auto; margin:10mm 11mm; }
+@media print {
+  body { font-size:9.5pt; line-height:1.32; }
+  p, ul, ol { margin:.5em 0; }
+  li { margin:.05em 0; }
+  th, td { padding:.2rem .5rem; }
+  table { margin:.5em 0; }
+  .code { margin:.6em 0; }
+  .code pre { padding:.45rem .7rem; line-height:1.3; }
+  nav, footer { display:none; }
+  nav, main { max-width:none; padding:0; }
+  main { max-width:none; padding:0; }
+  a { color:inherit; }
+  a:not(.ext) { color:var(--link); }
+  h1 { font-size:17pt; margin-top:0; }
+  h2 { font-size:12pt; margin:.8em 0 .4em; }
+  h1, h2, h3, figcaption { break-after:avoid; }
+  .code, tr, li { break-inside:avoid; }
+  .code code { font-size:8pt; }
+  p { orphans:3; widows:3; }
+  table { font-size:8.8pt; }
+  thead { display:table-header-group; }
+  section + section { break-before:page; }
+}
+
+/* Syntax highlighting: high contrast on screen and paper; no red, which is reserved for headings */
+.hl .c, .hl .c1, .hl .cm, .hl .ch, .hl .cs, .hl .cpf { color:#57606a; font-style:italic; }  /* comments */
+.hl .k, .hl .kc, .hl .kd, .hl .kn, .hl .kr, .hl .kp, .hl .ow { color:#0033b3; font-weight:600; }  /* keywords */
+.hl .kt, .hl .nc, .hl .ne, .hl .nn, .hl .nb, .hl .bp { color:#6f42c1; }  /* types, built-ins */
+.hl .s, .hl .s1, .hl .s2, .hl .sa, .hl .sb, .hl .sc, .hl .sd, .hl .sh, .hl .sx, .hl .sr, .hl .ss, .hl .dl { color:#067d17; }  /* strings */
+.hl .se, .hl .si { color:#00627a; font-weight:600; }  /* escapes, interpolation */
+.hl .m, .hl .mb, .hl .mf, .hl .mh, .hl .mi, .hl .mo, .hl .il { color:#9a4d00; }  /* numbers */
+.hl .nt { color:#00627a; font-weight:600; }  /* JSX tags, JSON keys */
+.hl .na { color:#7a3e9d; }  /* JSX attributes */
+.hl .nf, .hl .fm { color:#00549e; }  /* function names */
+.hl .o, .hl .p { color:#24292f; }
+
+/* NATS guide additions */
+nav, main, footer { max-width:60rem; }
+.code pre.diagram { white-space:pre; overflow-x:auto; overflow-wrap:normal; line-height:1.3; }
+.hl .nd { color:#7a3e9d; font-weight:600; }  /* decorators */
+.hl .nv, .hl .vi, .hl .vg, .hl .vm { color:#7a3e9d; }  /* variables */
+li.task { list-style:none; }
+li.task::before { content:"\2610"; display:inline-block; width:1.4em; margin-left:-1.4em; }
+@media print {
+  .code.long { break-inside:auto; }
+  .code code { font-size:7.8pt; }
+  .code pre.diagram { overflow:visible; }
+  .code pre.diagram code { font-size:7.4pt; }
+}
