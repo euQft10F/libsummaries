@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forms, register and built-in validation</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="forms-and-validation.html" aria-current="page">Forms & Validation</a><a href="schema-validation.html">Schemas</a><a href="controlled-inputs.html">Controlled inputs</a><a href="field-arrays.html">Field arrays</a><a href="state-and-performance.html">State & Performance</a><a href="loading-and-submitting.html">Load & Submit</a><a href="tooling-and-testing.html">Tooling & Testing</a><a href="upgrading.html">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="forms-register-and-built-in-validation">Forms, <code>register</code> and built-in validation</h1>
+<p>Read when: creating a form, choosing <code>useForm</code> options, registering native inputs, writing validation rules, or showing errors.</p>
+<h2 id="useform-options"><code>useForm</code> options</h2>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Default</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>defaultValues</code></td>
+<td><code>{}</code></td>
+<td>Object or <code>async () =&gt; values</code>. Read <strong>once</strong> (cached); change later with <code>reset</code>. Included in submit data. Avoid class instances (Moment, Luxon) unless registered as opaque types (see <a href="schema-validation.html">schema-validation.md</a>).</td>
+</tr>
+<tr>
+<td><code>values</code></td>
+<td></td>
+<td>Reactive: deep-compared, and a change <strong>resets the form</strong> (user edits lost unless <code>resetOptions: { keepDirtyValues: true }</code>). See <a href="loading-and-submitting.html">loading-and-submitting.md</a>.</td>
+</tr>
+<tr>
+<td><code>mode</code></td>
+<td><code>'onSubmit'</code></td>
+<td><code>onSubmit</code>, <code>onBlur</code>, <code>onChange</code> (re-renders a lot), <code>onTouched</code> (first blur, then every change), <code>all</code>. Reactive [7.56].</td>
+</tr>
+<tr>
+<td><code>reValidateMode</code></td>
+<td><code>'onChange'</code></td>
+<td>After a submit: <code>onChange</code>, <code>onBlur</code>, <code>onSubmit</code>.</td>
+</tr>
+<tr>
+<td><code>criteriaMode</code></td>
+<td><code>'firstError'</code></td>
+<td><code>'all'</code> collects every failed rule in <code>errors.x.types</code>.</td>
+</tr>
+<tr>
+<td><code>shouldFocusError</code></td>
+<td><code>true</code></td>
+<td>Focuses the first invalid field (registration order) on failed submit. Needs a ref on a real element.</td>
+</tr>
+<tr>
+<td><code>delayError</code></td>
+<td></td>
+<td>ms before an error shows; fixing the value clears it at once.</td>
+</tr>
+<tr>
+<td><code>shouldUnregister</code></td>
+<td><code>false</code></td>
+<td><code>true</code>: unmounted inputs lose their value and leave submit data; <code>defaultValues</code> are not merged into the result. Breaks field arrays and wizards.</td>
+</tr>
+<tr>
+<td><code>shouldUseNativeValidation</code></td>
+<td><code>false</code></td>
+<td>Browser bubbles via <code>setCustomValidity</code>/<code>reportValidity</code>; messages must be strings; <code>onSubmit</code>/<code>onChange</code> modes only.</td>
+</tr>
+<tr>
+<td><code>progressive</code></td>
+<td><code>false</code></td>
+<td>Adds <code>required</code>, <code>min</code>, <code>max</code>, <code>minLength</code>, <code>maxLength</code>, <code>pattern</code> as HTML attributes (pre-hydration validation with <code>&lt;Form&gt;</code>).</td>
+</tr>
+<tr>
+<td><code>disabled</code></td>
+<td><code>false</code></td>
+<td>Disables every input; disabled values submit as <code>undefined</code>; <code>isValid</code> not computed.</td>
+</tr>
+<tr>
+<td><code>errors</code></td>
+<td></td>
+<td>Reactive external (server) errors. Must be reference-stable (memoize) or it loops.</td>
+</tr>
+<tr>
+<td><code>validate</code> [7.72]</td>
+<td></td>
+<td>Form-level check, see below. Ignored when <code>resolver</code> is set.</td>
+</tr>
+<tr>
+<td><code>resolver</code>, <code>context</code></td>
+<td></td>
+<td>Schema validation, see <a href="schema-validation.html">schema-validation.md</a>.</td>
+</tr>
+<tr>
+<td><code>formControl</code> [7.55]</td>
+<td></td>
+<td>Control from <code>createFormControl</code>, see <a href="state-and-performance.html">state-and-performance.md</a>.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="register"><code>register</code></h2>
+<ul>
+<li><code>{...register('path', options)}</code> returns <code>onChange</code>, <code>onBlur</code>, <code>name</code>, <code>ref</code> (plus validation attributes with <code>progressive</code>, and <code>disabled</code> when set). The <code>ref</code> must reach the real <code>&lt;input&gt;</code>: a custom component that drops it loses its value and focus.</li>
+<li>Submit shape follows the path: <code>register('name.first')</code> -&gt; <code>{ name: { first } }</code>, <code>register('tags.0')</code> -&gt; <code>{ tags: [v] }</code>.</li>
+<li>Rules: <code>required</code>, <code>min</code>, <code>max</code>, <code>minLength</code>, <code>maxLength</code>, <code>pattern</code>, <code>validate</code>; each takes a value, or <code>{ value, message }</code>, or (for <code>required</code>) a message string. <code>required</code> is for scalar inputs; check arrays/objects with <code>validate</code>.</li>
+<li><code>validate: (value, formValues) =&gt; true | undefined | string | false</code>, or an object of named functions (each becomes an error <code>type</code>). May be async; debounce network checks.</li>
+<li><code>deps: 'other' | [...]</code> re-validates those fields when this one validates (e.g. confirm password). Manual <code>trigger()</code> ignores <code>deps</code>.</li>
+<li><code>valueAsNumber</code> (empty -&gt; <code>NaN</code>, which passes <code>required</code>: check <code>Number.isNaN</code>), <code>valueAsDate</code>, <code>setValueAs</code> (ignored if either is set; also receives the default value). They run before validation and don't transform defaults.</li>
+<li><code>disabled: true</code> -&gt; value <code>undefined</code>, rules skipped, left out of submit data. To show a value read-only and still submit it, use <code>readOnly</code>.</li>
+<li><code>onChange</code>/<code>onBlur</code> options run your handler as well as RHF's; never overwrite the returned handlers.</li>
+<li>Calling <code>register</code> again for a name <strong>merges</strong> options; you cannot remove a rule by passing <code>undefined</code>.</li>
+<li>Radio group / checkbox group: same name on each input. Call <code>register</code> once and spread the result onto every input, so all share the rules. Several checkboxes sharing a name submit an array of the checked <code>value</code>s (default it to <code>[]</code>). A single checkbox submits <code>true</code>/<code>false</code>; if it has a <code>value</code> attribute it submits that string when checked and <code>false</code> when not.</li>
+<li>Values stay after an input unmounts (default). Use <code>shouldUnregister: true</code> on the field, or <code>unregister</code> <strong>after</strong> the input is unmounted, to drop them.</li>
+<li>File inputs give a <code>FileList</code>; check size/type in <code>validate</code>. File inputs can't be dirty-tracked reliably.</li>
+</ul>
+<h2 id="form-level-validate-7-72">Form-level <code>validate</code> [7.72]</h2>
+<p><code>useForm({ validate: ({ formValues, formState, eventType, name }) =&gt; ... })</code> returns <code>true</code>, a string (shown at <code>errors.form.message</code>), or <code>{ field: { type, message } }</code> (shown at <code>errors.form.field</code>). It can be async. It does <strong>not</strong> run when a <code>resolver</code> is set.</p>
+<h2 id="example">Example</h2>
+<figure class="code"><figcaption>TSX</figcaption><pre class="hl"><code><span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">useForm</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react-hook-form'</span><span class="p">;</span>
+
+<span class="kd">interface</span><span class="w"> </span><span class="nx">InviteValues</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nx">email</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">;</span>
+<span class="w">  </span><span class="nx">seats</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="p">;</span>
+<span class="w">  </span><span class="nx">role</span><span class="o">:</span><span class="w"> </span><span class="s1">'viewer'</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="s1">'editor'</span><span class="p">;</span>
+<span class="w">  </span><span class="nx">password</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">;</span>
+<span class="w">  </span><span class="nx">confirmPassword</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">;</span>
+<span class="p">}</span>
+<span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">InviteForm</span><span class="p">({</span><span class="w"> </span><span class="nx">sendInvite</span><span class="w"> </span><span class="p">}</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">sendInvite</span><span class="o">:</span><span class="w"> </span><span class="p">(</span><span class="nx">values</span><span class="o">:</span><span class="w"> </span><span class="kt">InviteValues</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nb">Promise</span><span class="p">&lt;</span><span class="nt">Response</span><span class="p">&gt;</span><span class="w"> </span><span class="p">})</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">register</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">handleSubmit</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">setError</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">formState</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">errors</span><span class="p">,</span><span class="w"> </span><span class="nx">isSubmitting</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="p">}</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useForm</span><span class="p">&lt;</span><span class="nt">InviteValues</span><span class="p">&gt;({</span>
+<span class="w">    </span><span class="nx">mode</span><span class="o">:</span><span class="w"> </span><span class="s1">'onTouched'</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">defaultValues</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">email</span><span class="o">:</span><span class="w"> </span><span class="s1">''</span><span class="p">,</span><span class="w"> </span><span class="nx">seats</span><span class="o">:</span><span class="w"> </span><span class="kt">1</span><span class="p">,</span><span class="w"> </span><span class="nx">role</span><span class="o">:</span><span class="w"> </span><span class="s1">'viewer'</span><span class="p">,</span><span class="w"> </span><span class="nx">password</span><span class="o">:</span><span class="w"> </span><span class="s1">''</span><span class="p">,</span><span class="w"> </span><span class="nx">confirmPassword</span><span class="o">:</span><span class="w"> </span><span class="s1">''</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="p">});</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">role</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">register</span><span class="p">(</span><span class="s1">'role'</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">required</span><span class="o">:</span><span class="w"> </span><span class="s1">'Choose a role'</span><span class="w"> </span><span class="p">});</span><span class="w"> </span><span class="c1">// one call, spread on each radio</span>
+
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">onSubmit</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">async</span><span class="w"> </span><span class="p">(</span><span class="nx">values</span><span class="o">:</span><span class="w"> </span><span class="kt">InviteValues</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">try</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="kd">const</span><span class="w"> </span><span class="nx">response</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">sendInvite</span><span class="p">(</span><span class="nx">values</span><span class="p">);</span>
+<span class="w">      </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="nx">response</span><span class="p">.</span><span class="nx">ok</span><span class="p">)</span><span class="w"> </span><span class="nx">setError</span><span class="p">(</span><span class="s1">'root.server'</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="kr">type</span><span class="o">:</span><span class="w"> </span><span class="nb">String</span><span class="p">(</span><span class="nx">response</span><span class="p">.</span><span class="nx">status</span><span class="p">),</span><span class="w"> </span><span class="nx">message</span><span class="o">:</span><span class="w"> </span><span class="s1">'Could not send the invite.'</span><span class="w"> </span><span class="p">});</span>
+<span class="w">    </span><span class="p">}</span><span class="w"> </span><span class="k">catch</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nx">setError</span><span class="p">(</span><span class="s1">'root.server'</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="kr">type</span><span class="o">:</span><span class="w"> </span><span class="s1">'network'</span><span class="p">,</span><span class="w"> </span><span class="nx">message</span><span class="o">:</span><span class="w"> </span><span class="s1">'Check your connection and try again.'</span><span class="w"> </span><span class="p">});</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">};</span>
+
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="p">&lt;</span><span class="nt">form</span><span class="w"> </span><span class="na">noValidate</span><span class="w"> </span><span class="na">onSubmit</span><span class="o">=</span><span class="p">{</span><span class="nx">handleSubmit</span><span class="p">(</span><span class="nx">onSubmit</span><span class="p">)}&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">label</span><span class="w"> </span><span class="na">htmlFor</span><span class="o">=</span><span class="s">"email"</span><span class="p">&gt;</span><span class="nx">Email</span><span class="p">&lt;/</span><span class="nt">label</span><span class="p">&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">input</span>
+<span class="w">        </span><span class="na">id</span><span class="o">=</span><span class="s">"email"</span>
+<span class="w">        </span><span class="na">type</span><span class="o">=</span><span class="s">"email"</span>
+<span class="w">        </span><span class="na">autoComplete</span><span class="o">=</span><span class="s">"email"</span>
+<span class="w">        </span><span class="na">aria-invalid</span><span class="o">=</span><span class="p">{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">email</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="nx">true</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="kt">undefined</span><span class="p">}</span>
+<span class="w">        </span><span class="na">aria-describedby</span><span class="o">=</span><span class="p">{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">email</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="s1">'email-error'</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="kc">undefined</span><span class="p">}</span>
+<span class="w">        </span><span class="p">{</span><span class="na">...register</span><span class="err">('</span><span class="na">email</span><span class="err">',</span><span class="w"> </span><span class="p">{</span>
+<span class="w">          </span><span class="na">required</span><span class="err">:</span><span class="w"> </span><span class="err">'</span><span class="na">Enter</span><span class="w"> </span><span class="na">an</span><span class="w"> </span><span class="na">email</span><span class="w"> </span><span class="na">address</span><span class="err">',</span>
+<span class="w">          </span><span class="na">pattern</span><span class="err">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="na">value</span><span class="err">:</span><span class="w"> </span><span class="err">/^[^\</span><span class="na">s</span><span class="err">@]+@[^\</span><span class="na">s</span><span class="err">@]+$/,</span><span class="w"> </span><span class="na">message</span><span class="err">:</span><span class="w"> </span><span class="err">'</span><span class="na">Enter</span><span class="w"> </span><span class="na">an</span><span class="w"> </span><span class="na">email</span><span class="w"> </span><span class="na">like</span><span class="w"> </span><span class="na">name</span><span class="err">@</span><span class="na">example.com</span><span class="err">'</span><span class="w"> </span><span class="p">}</span><span class="err">,</span>
+<span class="w">        </span><span class="p">}</span><span class="err">)</span><span class="p">}</span>
+<span class="w">      </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">email</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="w"> </span><span class="na">id</span><span class="o">=</span><span class="s">"email-error"</span><span class="w"> </span><span class="na">role</span><span class="o">=</span><span class="s">"alert"</span><span class="p">&gt;{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">email</span><span class="p">.</span><span class="nx">message</span><span class="p">}&lt;/</span><span class="nt">p</span><span class="p">&gt;}</span>
+
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">label</span><span class="w"> </span><span class="na">htmlFor</span><span class="o">=</span><span class="s">"seats"</span><span class="p">&gt;</span><span class="nx">Seats</span><span class="p">&lt;/</span><span class="nt">label</span><span class="p">&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">input</span>
+<span class="w">        </span><span class="na">id</span><span class="o">=</span><span class="s">"seats"</span>
+<span class="w">        </span><span class="na">type</span><span class="o">=</span><span class="s">"number"</span>
+<span class="w">        </span><span class="p">{</span><span class="na">...register</span><span class="err">('</span><span class="na">seats</span><span class="err">',</span><span class="w"> </span><span class="p">{</span>
+<span class="w">          </span><span class="na">valueAsNumber</span><span class="err">:</span><span class="w"> </span><span class="na">true</span><span class="err">,</span>
+<span class="w">          </span><span class="na">validate</span><span class="err">:</span><span class="w"> </span><span class="err">(</span><span class="na">n</span><span class="err">)</span><span class="w"> </span><span class="err">=</span><span class="p">&gt;</span><span class="w"> </span><span class="p">(</span><span class="nb">Number</span><span class="p">.</span><span class="nx">isInteger</span><span class="p">(</span><span class="nx">n</span><span class="p">)</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nx">n</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mf">1</span><span class="p">)</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="s1">'Enter a whole number of at least 1'</span><span class="p">,</span>
+<span class="w">        </span><span class="p">})}</span>
+<span class="w">      </span><span class="o">/&gt;</span>
+<span class="w">      </span><span class="p">{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">seats</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="w"> </span><span class="na">role</span><span class="o">=</span><span class="s">"alert"</span><span class="p">&gt;{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">seats</span><span class="p">.</span><span class="nx">message</span><span class="p">}&lt;/</span><span class="nt">p</span><span class="p">&gt;}</span>
+
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">fieldset</span><span class="p">&gt;</span>
+<span class="w">        </span><span class="p">&lt;</span><span class="nt">legend</span><span class="p">&gt;</span><span class="nx">Role</span><span class="p">&lt;/</span><span class="nt">legend</span><span class="p">&gt;</span>
+<span class="w">        </span><span class="p">&lt;</span><span class="nt">label</span><span class="p">&gt;&lt;</span><span class="nt">input</span><span class="w"> </span><span class="na">type</span><span class="o">=</span><span class="s">"radio"</span><span class="w"> </span><span class="na">value</span><span class="o">=</span><span class="s">"viewer"</span><span class="w"> </span><span class="p">{</span><span class="na">...role</span><span class="p">}</span><span class="w"> </span><span class="p">/&gt;</span><span class="w"> </span><span class="nx">Viewer</span><span class="p">&lt;/</span><span class="nt">label</span><span class="p">&gt;</span>
+<span class="w">        </span><span class="p">&lt;</span><span class="nt">label</span><span class="p">&gt;&lt;</span><span class="nt">input</span><span class="w"> </span><span class="na">type</span><span class="o">=</span><span class="s">"radio"</span><span class="w"> </span><span class="na">value</span><span class="o">=</span><span class="s">"editor"</span><span class="w"> </span><span class="p">{</span><span class="na">...role</span><span class="p">}</span><span class="w"> </span><span class="p">/&gt;</span><span class="w"> </span><span class="nx">Editor</span><span class="p">&lt;/</span><span class="nt">label</span><span class="p">&gt;</span>
+<span class="w">      </span><span class="p">&lt;/</span><span class="nt">fieldset</span><span class="p">&gt;</span>
+
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">label</span><span class="w"> </span><span class="na">htmlFor</span><span class="o">=</span><span class="s">"password"</span><span class="p">&gt;</span><span class="nx">Password</span><span class="p">&lt;/</span><span class="nt">label</span><span class="p">&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">input</span><span class="w"> </span><span class="na">id</span><span class="o">=</span><span class="s">"password"</span><span class="w"> </span><span class="na">type</span><span class="o">=</span><span class="s">"password"</span><span class="w"> </span><span class="na">autoComplete</span><span class="o">=</span><span class="s">"new-password"</span>
+<span class="w">        </span><span class="p">{</span><span class="na">...register</span><span class="err">('</span><span class="na">password</span><span class="err">',</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="na">required</span><span class="err">:</span><span class="w"> </span><span class="err">'</span><span class="na">Enter</span><span class="w"> </span><span class="na">a</span><span class="w"> </span><span class="na">password</span><span class="err">',</span><span class="w"> </span><span class="na">minLength</span><span class="err">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="na">value</span><span class="err">:</span><span class="w"> </span><span class="na">12</span><span class="err">,</span><span class="w"> </span><span class="na">message</span><span class="err">:</span><span class="w"> </span><span class="err">'</span><span class="na">Use</span><span class="w"> </span><span class="na">at</span><span class="w"> </span><span class="na">least</span><span class="w"> </span><span class="na">12</span><span class="w"> </span><span class="na">characters</span><span class="err">'</span><span class="w"> </span><span class="p">}</span><span class="err">,</span><span class="w"> </span><span class="na">deps</span><span class="err">:</span><span class="w"> </span><span class="err">'</span><span class="na">confirmPassword</span><span class="err">'</span><span class="w"> </span><span class="p">}</span><span class="err">)</span><span class="p">}</span><span class="w"> </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">password</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="w"> </span><span class="na">role</span><span class="o">=</span><span class="s">"alert"</span><span class="p">&gt;{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">password</span><span class="p">.</span><span class="nx">message</span><span class="p">}&lt;/</span><span class="nt">p</span><span class="p">&gt;}</span>
+
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">label</span><span class="w"> </span><span class="na">htmlFor</span><span class="o">=</span><span class="s">"confirmPassword"</span><span class="p">&gt;</span><span class="nx">Repeat</span><span class="w"> </span><span class="nx">password</span><span class="p">&lt;/</span><span class="nt">label</span><span class="p">&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">input</span><span class="w"> </span><span class="na">id</span><span class="o">=</span><span class="s">"confirmPassword"</span><span class="w"> </span><span class="na">type</span><span class="o">=</span><span class="s">"password"</span><span class="w"> </span><span class="na">autoComplete</span><span class="o">=</span><span class="s">"new-password"</span>
+<span class="w">        </span><span class="p">{</span><span class="na">...register</span><span class="err">('</span><span class="na">confirmPassword</span><span class="err">',</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="na">validate</span><span class="err">:</span><span class="w"> </span><span class="err">(</span><span class="na">v</span><span class="err">,</span><span class="w"> </span><span class="na">all</span><span class="err">)</span><span class="w"> </span><span class="err">=</span><span class="p">&gt;</span><span class="w"> </span><span class="nx">v</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="nx">all</span><span class="p">.</span><span class="nx">password</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="s1">'Passwords do not match'</span><span class="w"> </span><span class="p">})}</span><span class="w"> </span><span class="o">/&gt;</span>
+<span class="w">      </span><span class="p">{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">confirmPassword</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="w"> </span><span class="na">role</span><span class="o">=</span><span class="s">"alert"</span><span class="p">&gt;{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">confirmPassword</span><span class="p">.</span><span class="nx">message</span><span class="p">}&lt;/</span><span class="nt">p</span><span class="p">&gt;}</span>
+
+<span class="w">      </span><span class="p">{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">root</span><span class="o">?</span><span class="p">.</span><span class="nx">server</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="w"> </span><span class="na">role</span><span class="o">=</span><span class="s">"alert"</span><span class="p">&gt;{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">root</span><span class="p">.</span><span class="nx">server</span><span class="p">.</span><span class="nx">message</span><span class="p">}&lt;/</span><span class="nt">p</span><span class="p">&gt;}</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">button</span><span class="w"> </span><span class="na">type</span><span class="o">=</span><span class="s">"submit"</span><span class="w"> </span><span class="na">disabled</span><span class="o">=</span><span class="p">{</span><span class="nx">isSubmitting</span><span class="p">}&gt;</span><span class="nx">Send</span><span class="w"> </span><span class="nx">invite</span><span class="p">&lt;/</span><span class="nt">button</span><span class="p">&gt;</span>
+<span class="w">    </span><span class="p">&lt;/</span><span class="nt">form</span><span class="p">&gt;</span>
+<span class="w">  </span><span class="p">);</span>
+<span class="p">}</span></code></pre></figure>
+<ul>
+<li><code>required: true</code> creates an error with <strong>no message</strong>: always give rules a message string.</li>
+<li><code>noValidate</code> keeps one set of messages (RHF's). RHF still validates.</li>
+</ul>
+<h2 id="errors">Errors</h2>
+<ul>
+<li><code>errors</code> mirrors the path: <code>errors.address?.city?.message</code>. Each error has <code>type</code> (the rule) and <code>message</code>; <code>types</code> holds all failures with <code>criteriaMode: 'all'</code>.</li>
+<li><code>errors.root.&lt;key&gt;</code>: errors not tied to a field (<code>setError('root.server', …)</code>); cleared on the next submit. Field-array rules land in <code>errors.&lt;array&gt;.root</code>. Form-level <code>validate</code> lands in <code>errors.form</code>.</li>
+<li><code>&lt;ErrorMessage name=&quot;email&quot; /&gt;</code> [7.88] is built in (replaces <code>@hookform/error-message</code>). Props: <code>name</code> (field path or <code>root</code>/<code>root.*</code>), <code>control</code> (or <code>FormProvider</code>), <code>as</code>, <code>render={({ message, messages }) =&gt; …}</code>. Use <code>render</code> to add <code>id</code>/<code>role</code>. It subscribes only to its own field.</li>
+<li>In large forms render each message in a leaf with <code>useFormState({ name })</code> instead of destructuring <code>errors</code> in the form component (see <a href="state-and-performance.html">state-and-performance.md</a>).</li>
+<li><code>setError(name, { type, message }, { shouldFocus })</code>: sets <code>isValid</code> to false until validation runs again. An error on a registered field is cleared when that field passes its rules again; one on an unregistered name stays until <code>clearErrors</code>. <code>setError</code> never blocks submission: put blocking checks in rules.</li>
+<li><code>clearErrors()</code> / <code>clearErrors('a')</code> / <code>clearErrors('root')</code> don't re-validate; use <code>trigger</code> to re-check.</li>
+<li><code>trigger(name?, { shouldFocus, shouldTouch [7.87] })</code> returns <code>Promise&lt;boolean&gt;</code>: always <code>await</code> it. Only registered (mounted) fields are checked by built-in rules.</li>
+</ul>
+<h2 id="accessibility">Accessibility</h2>
+<ul>
+<li>Visible <code>&lt;label htmlFor&gt;</code>; <code>aria-invalid</code> on the input; <code>aria-describedby</code> to the message only while it exists; <code>role=&quot;alert&quot;</code> on messages that appear after an action; <code>autoComplete</code> on known fields.</li>
+<li>Long forms: set <code>shouldFocusError: false</code> and focus an error summary (<code>tabIndex={-1}</code>) when <code>submitCount</code> changes.</li>
+<li>Prefer <code>onTouched</code>/<code>onBlur</code> over <code>onChange</code> so screen readers aren't interrupted while typing.</li>
+</ul>
+<h2 id="sources">Sources</h2>
+<ul>
+<li><a class="ext" href="https://react-hook-form.com/docs/useform">https://react-hook-form.com/docs/useform</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/useform/register">https://react-hook-form.com/docs/useform/register</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/useform/seterror">https://react-hook-form.com/docs/useform/seterror</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/useform/trigger">https://react-hook-form.com/docs/useform/trigger</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/useformstate/errormessage">https://react-hook-form.com/docs/useformstate/errormessage</a></li>
+<li><a class="ext" href="https://react-hook-form.com/advanced-usage/accessibility">https://react-hook-form.com/advanced-usage/accessibility</a></li>
+<li><a class="ext" href="https://react-hook-form.com/advanced-usage/error-messages">https://react-hook-form.com/advanced-usage/error-messages</a></li>
+<li><a class="ext" href="https://github.com/react-hook-form/react-hook-form/blob/master/CHANGELOG.md">https://github.com/react-hook-form/react-hook-form/blob/master/CHANGELOG.md</a></li>
+<li><code>react-hook-form@7.93.0</code> source: <code>src/types/form.ts</code>, <code>src/types/validator.ts</code>, <code>src/types/errors.ts</code></li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in react-hook-form/.</footer>
+</body>
+</html>

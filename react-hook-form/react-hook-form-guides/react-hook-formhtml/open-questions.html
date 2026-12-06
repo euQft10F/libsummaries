@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open questions</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="forms-and-validation.html">Forms & Validation</a><a href="schema-validation.html">Schemas</a><a href="controlled-inputs.html">Controlled inputs</a><a href="field-arrays.html">Field arrays</a><a href="state-and-performance.html">State & Performance</a><a href="loading-and-submitting.html">Load & Submit</a><a href="tooling-and-testing.html">Tooling & Testing</a><a href="upgrading.html">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="open-questions">Open questions</h1>
+<p>Not linked from the index. Items where sources disagree, features are experimental, behaviour was not verified locally, or the project owner should decide.</p>
+<h2 id="sources-disagree">Sources disagree</h2>
+<ul>
+<li><strong>Calling <code>register</code> again.</strong> The accessibility page implies re-registering a field replaces its rules; the <code>register</code> page and the source merge options (a rule can't be removed by passing <code>undefined</code>). This guide follows the source: merge.</li>
+<li><strong><code>as const</code> for field-array paths.</strong> Older answers and blog posts (not the current docs) recommend <code>`items.${index}.name` as const</code>; with 7.93 and TS 7.0 the template literal type-checks without it.</li>
+<li><strong><code>&lt;Form&gt;</code> status.</strong> The docs still label <code>&lt;Form&gt;</code> BETA although it has been in 7.x since 7.44 and gained function <code>action</code> in 7.84. Treat its API as less settled than <code>handleSubmit</code>.</li>
+<li><strong><code>skipRender</code> in the multi-step example.</strong> <code>saveDraft(values, { skipRender: true })</code> there is an option of the example's own store, not of RHF's <code>subscribe</code> (whose callback never re-renders). Don't look for it in RHF types.</li>
+<li><strong><code>useFormContext</code> outside a provider.</strong> Typed as non-null, returns <code>null</code> at runtime. Wrap in a typed hook that throws if that matters.</li>
+</ul>
+<h2 id="experimental-or-pre-1-0">Experimental or pre-1.0</h2>
+<ul>
+<li><code>react-hook-form@8.0.0-beta.5</code> (<a href="upgrading.html">upgrading.md</a>). The planned <code>setValue</code> change for field arrays had not shipped in beta.5.</li>
+<li><code>@hookform/lenses</code> 0.10.0 (<code>useLens</code>, typed sub-form focus). API may change; not covered in examples.</li>
+<li>React Compiler support in v7 is partial; the results in <a href="state-and-performance.html">state-and-performance.md</a> come from <code>babel-plugin-react-compiler</code> 1.0.0 and may differ in later compiler releases.</li>
+</ul>
+<h2 id="verified-locally-vitest-5-1-2-jsdom-react-19-3-1-with-and-without-the-compiler-preset">Verified locally (Vitest 5.1.2 + jsdom, React 19.3.1, with and without the compiler preset)</h2>
+<ul>
+<li>A resolver disables both <code>register</code> rules and form-level <code>validate</code>.</li>
+<li>Form-level <code>validate</code> errors: a string lands at <code>errors.form</code> (<code>type: 'validate'</code>), an object result at <code>errors.form.&lt;field&gt;</code>.</li>
+<li><code>handleSubmit(fn)()</code> resolves to <code>fn</code>'s return value.</li>
+<li><code>errors.root.*</code> set by <code>setError</code> clears on the next submit, and submission still runs.</li>
+<li><code>&lt;Watch name&gt;</code>, <code>&lt;FormState&gt;</code>, <code>&lt;ErrorMessage&gt;</code> update under the compiler.</li>
+<li><code>useFieldArray</code> <code>rules</code>: <code>required</code> and <code>validate</code> set <code>errors.&lt;name&gt;.root</code> for an empty array; <code>minLength: 1</code> does <strong>not</strong> (empty values skip length rules); <code>minLength: 2</code> with one row does.</li>
+<li>Zod 4: <code>z.coerce.number()</code> parses <code>''</code> as <code>0</code>; an object <code>.refine</code> runs alongside failed <code>.min()</code> checks but not after a type error.</li>
+<li>The <code>InviteForm</code> tests in <a href="tooling-and-testing.html">tooling-and-testing.md</a> pass.</li>
+<li>Every <code>ts</code>/<code>tsx</code> block in this guide type-checks (TS 7.0.2, strict) and lints clean (ESLint 10.16, typescript-eslint 8.74 <code>strictTypeChecked</code>, react-hooks 7.1.1, with the two rule options in <a href="tooling-and-testing.html">tooling-and-testing.md</a>).</li>
+</ul>
+<h2 id="not-verified">Not verified</h2>
+<ul>
+<li><code>progressive: true</code> with <code>&lt;Form&gt;</code> before hydration (needs a real browser and SSR).</li>
+<li><code>shouldUseNativeValidation</code> message display (browser UI).</li>
+<li><code>&lt;Activity&gt;</code> [7.85] behaviour when a hidden form keeps its state.</li>
+<li><code>DevTool</code> rendering (only its export and types were checked).</li>
+<li>React Native specifics (none are covered here).</li>
+<li>Performance claims beyond re-render counts (no profiling).</li>
+</ul>
+<h2 id="decisions-for-the-project-owner">Decisions for the project owner</h2>
+<ul>
+<li><strong>ESLint rule options.</strong> Adding <code>allowNumber: true</code> to <code>restrict-template-expressions</code> and <code>checksVoidReturn.attributes: false</code> to <code>no-misused-promises</code> is required for idiomatic RHF code under <code>strictTypeChecked</code>. Alternatives are per-line disables or <code>void handleSubmit(fn)(e)</code> wrappers.</li>
+<li><strong>Schema or built-in rules.</strong> This guide recommends a schema (Zod) for anything beyond a few fields or anything the server re-validates; small forms can use <code>register</code> rules. Pick one per project.</li>
+<li><strong>React Compiler.</strong> If enabled, ban <code>watch</code>, render-time <code>getValues</code>, and <code>useFormContext().formState</code> reads in review, or wait for v8.</li>
+<li><strong>v8 adoption.</strong> Stay on 7.x until v8 is stable and <code>@hookform/resolvers</code> and UI libraries declare support.</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in react-hook-form/.</footer>
+</body>
+</html>

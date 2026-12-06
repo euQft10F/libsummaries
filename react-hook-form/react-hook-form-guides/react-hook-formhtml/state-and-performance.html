@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reading values and state, re-renders, React Compiler</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="forms-and-validation.html">Forms & Validation</a><a href="schema-validation.html">Schemas</a><a href="controlled-inputs.html">Controlled inputs</a><a href="field-arrays.html">Field arrays</a><a href="state-and-performance.html" aria-current="page">State & Performance</a><a href="loading-and-submitting.html">Load & Submit</a><a href="tooling-and-testing.html">Tooling & Testing</a><a href="upgrading.html">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="reading-values-and-state-re-renders-react-compiler">Reading values and state, re-renders, React Compiler</h1>
+<p>Read when: showing a live value or form state, conditional fields, autosave, sharing a form across components (<code>FormProvider</code>), performance work, or any form in a project with React Compiler on.</p>
+<h2 id="how-rhf-renders">How RHF renders</h2>
+<p>Registered inputs write to RHF's store, not React state, so typing re-renders nothing by default. A component re-renders only for what it <strong>subscribes</strong> to. Put each subscription in the component that displays it.</p>
+<table>
+<thead>
+<tr>
+<th>API</th>
+<th>Re-renders</th>
+<th>Use for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>useWatch({ control, name })</code></td>
+<td>only the calling component</td>
+<td>showing a value; conditional fields</td>
+</tr>
+<tr>
+<td><code>useWatch({ name, compute })</code> [7.61]</td>
+<td>only when the computed result changes (deep compare)</td>
+<td>totals, flags (<code>age &gt;= 18</code>)</td>
+</tr>
+<tr>
+<td><code>&lt;Watch name render&gt;</code> [7.65]</td>
+<td>only the <code>render</code> output</td>
+<td>inline, conditional or in a list (hooks can't be)</td>
+</tr>
+<tr>
+<td><code>useFormState({ control, name? })</code></td>
+<td>only the calling component, for keys it reads</td>
+<td>errors, <code>isDirty</code>, <code>isSubmitting</code> in a leaf</td>
+</tr>
+<tr>
+<td><code>&lt;FormState render&gt;</code> [7.68]</td>
+<td>only the <code>render</code> output</td>
+<td>inline submit button state</td>
+</tr>
+<tr>
+<td><code>formState</code> from <code>useForm</code></td>
+<td>the whole form component, for keys it reads</td>
+<td>small forms</td>
+</tr>
+<tr>
+<td><code>watch()</code> / <code>watch('a')</code></td>
+<td>the whole form component</td>
+<td>small forms only</td>
+</tr>
+<tr>
+<td><code>subscribe({ name?, formState, callback, exact? })</code> [7.55]</td>
+<td>nothing</td>
+<td>side effects: autosave, analytics, external stores</td>
+</tr>
+<tr>
+<td><code>getValues()</code> / <code>getErrors()</code> [7.86] / <code>getFieldState(name)</code></td>
+<td>nothing, never subscribes</td>
+<td>event handlers and effects</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Watch the narrowest path (<code>items.0.price</code>, not <code>items</code>). <code>useWatch()</code> with no <code>name</code> watches everything.</li>
+<li><code>exact</code> (default <code>false</code> for <code>useWatch</code>/<code>useFormState</code>/<code>subscribe</code>): <code>false</code> matches parents and children by prefix; <code>true</code> matches the path itself and its ancestors being set [7.81].</li>
+<li><code>useWatch</code> returns the default before the field registers: provide <code>defaultValues</code> (or <code>defaultValue</code>). A <code>setValue</code> that runs <strong>before</strong> a <code>useWatch</code> subscription in the same render is missed.</li>
+<li><code>useWatch</code> and <code>watch</code> results are for rendering, not effect dependencies. React to changes with <code>subscribe</code>.</li>
+<li><code>getValues</code> returns raw input values (not resolver output) and shared objects: don't mutate them. <code>getValues(undefined, { dirtyFields: true })</code> [7.63] returns only dirty fields.</li>
+<li><code>getFieldState(name, formState?)</code>: pass a <code>formState</code> (e.g. from <code>useFormState({ name })</code>) unless this component already reads <code>dirtyFields</code>/<code>touchedFields</code>/<code>errors</code>.</li>
+<li><code>formState.isReady</code> [7.56] becomes <code>true</code> once subscriptions are set up; children that call <code>setValue</code> in their own mount effect should wait for it.</li>
+</ul>
+<h2 id="formstate-is-a-proxy"><code>formState</code> is a Proxy</h2>
+<ul>
+<li>Only keys read <strong>during render</strong> subscribe. Destructure at the top: <code>const { isDirty, isValid } = formState;</code> then <code>disabled={!isDirty || !isValid}</code>. Writing <code>!formState.isDirty || !formState.isValid</code> may never read <code>isValid</code>.</li>
+<li>A key read only in a handler or effect is never subscribed (stale). In <code>useEffect</code>, depend on the whole <code>formState</code> object, not <code>formState.errors</code>.</li>
+<li><code>isValid</code>: with the default <code>mode: 'onSubmit'</code> and no resolver it may be <code>false</code> while <code>errors</code> is empty, until validation first runs. <code>setError</code> forces it <code>false</code> until the next validation.</li>
+<li><code>isDirty</code> compares current values with <code>defaultValues</code> (deep). Fields without a default stay dirty after being cleared. <code>dirtyFields</code> marks changed leaves; adding/removing array rows can change <code>isDirty</code> without any leaf in <code>dirtyFields</code>.</li>
+<li><code>isSubmitting</code> stays <code>true</code> until the <code>onSubmit</code> promise settles.</li>
+<li>Other keys: <code>isLoading</code> (async <code>defaultValues</code>), <code>isSubmitted</code>, <code>isSubmitSuccessful</code>, <code>submitCount</code>, <code>touchedFields</code>, <code>validatingFields</code>, <code>isValidating</code>, <code>defaultValues</code>, <code>disabled</code>, <code>errors</code>.</li>
+</ul>
+<h2 id="react-compiler">React Compiler</h2>
+<p>Verified with <code>babel-plugin-react-compiler</code> 1.0.0 and RHF 7.93.0:</p>
+<table>
+<thead>
+<tr>
+<th>Pattern in a compiled component</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>useWatch</code>, <code>&lt;Watch&gt;</code>, <code>useFormState</code>, <code>&lt;FormState&gt;</code>, <code>&lt;ErrorMessage&gt;</code></td>
+<td>updates</td>
+</tr>
+<tr>
+<td><code>const { formState: { errors } } = useForm()</code></td>
+<td>updates</td>
+</tr>
+<tr>
+<td><code>getFieldState(name, formStateFromUseFormState)</code></td>
+<td>updates</td>
+</tr>
+<tr>
+<td><code>useForm().watch('x')</code> in render</td>
+<td>updates, because the compiler <strong>skips the whole component</strong> (known-incompatible library; <code>react-hooks/incompatible-library</code> warns)</td>
+</tr>
+<tr>
+<td><code>getValues('x')</code> in render</td>
+<td><strong>stale</strong></td>
+</tr>
+<tr>
+<td><code>getFieldState(name)</code> without <code>formState</code></td>
+<td><strong>stale</strong></td>
+</tr>
+<tr>
+<td><code>useFormContext().watch('x')</code> in render</td>
+<td><strong>stale</strong></td>
+</tr>
+<tr>
+<td><code>useFormContext().formState.errors</code></td>
+<td><strong>stale</strong></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>In compiled code: values via <code>useWatch</code>/<code>&lt;Watch&gt;</code>; state via <code>useFormState</code>/<code>&lt;FormState&gt;</code>/<code>&lt;ErrorMessage&gt;</code>; <code>getValues</code> only in handlers. Remove <code>watch</code> in render rather than leaving the component uncompiled.</li>
+<li>If a component must keep an incompatible pattern, add <code>'use no memo';</code> as its first statement and say why.</li>
+<li>Don't add <code>useMemo</code>/<code>useCallback</code> around RHF methods; they are stable for the life of the form (v7).</li>
+</ul>
+<h2 id="formprovider-and-useformcontext"><code>FormProvider</code> and <code>useFormContext</code></h2>
+<ul>
+<li><code>&lt;FormProvider {...methods}&gt;</code> (spread the <strong>whole</strong> <code>useForm</code> return). <code>useFormContext&lt;FormValues&gt;()</code> returns it (<code>null</code> outside a provider, though typed non-null). The generic is an unchecked assertion: wrap it in a typed hook per form.</li>
+<li><code>useController</code>, <code>useWatch</code>, <code>useFormState</code>, <code>useFieldArray</code>, <code>&lt;ErrorMessage&gt;</code>, <code>DevTool</code> read <code>control</code> from the provider when <code>control</code> is omitted.</li>
+<li>The host component's re-render re-renders every <code>useFormContext</code> consumer, even inside <code>memo</code>. Keep the host free of <code>formState</code>/<code>watch</code> reads; subscribe in leaves. Leaves should take <code>register</code>/<code>control</code> from context and read state with <code>useFormState</code>.</li>
+<li>Don't nest providers (inner consumers only see the inner form). Two forms on a page: sibling providers; a dialog form inside a page form goes in a portal outside the outer <code>&lt;form&gt;</code>.</li>
+<li>A field rendered under a different <code>useForm</code> call than the one submitting is missing from the submit data: call <code>useForm</code> once per form.</li>
+</ul>
+<h2 id="example-isolated-subscriptions">Example: isolated subscriptions</h2>
+<figure class="code"><figcaption>TSX</figcaption><pre class="hl"><code><span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">useEffect</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react'</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">FormProvider</span><span class="p">,</span><span class="w"> </span><span class="nx">FormState</span><span class="p">,</span><span class="w"> </span><span class="nx">useForm</span><span class="p">,</span><span class="w"> </span><span class="nx">useFormContext</span><span class="p">,</span><span class="w"> </span><span class="nx">useFormState</span><span class="p">,</span><span class="w"> </span><span class="nx">useWatch</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react-hook-form'</span><span class="p">;</span>
+
+<span class="kd">interface</span><span class="w"> </span><span class="nx">NoteValues</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">title</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">;</span><span class="w"> </span><span class="nx">body</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="p">}</span>
+<span class="kr">declare</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">saveDraft</span><span class="p">(</span><span class="nx">values</span><span class="o">:</span><span class="w"> </span><span class="kt">NoteValues</span><span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="ow">void</span><span class="p">;</span>
+
+<span class="kd">function</span><span class="w"> </span><span class="nx">useNoteForm</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="nx">useFormContext</span><span class="p">&lt;</span><span class="nt">NoteValues</span><span class="p">&gt;();</span>
+<span class="p">}</span>
+
+<span class="kd">function</span><span class="w"> </span><span class="nx">BodyCounter</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">length</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useWatch</span><span class="p">&lt;</span><span class="nt">NoteValues</span><span class="err">,</span><span class="w"> </span><span class="err">'</span><span class="na">body</span><span class="err">',</span><span class="w"> </span><span class="na">NoteValues</span><span class="err">,</span><span class="w"> </span><span class="na">number</span><span class="p">&gt;({</span><span class="w"> </span><span class="nx">name</span><span class="o">:</span><span class="w"> </span><span class="s1">'body'</span><span class="p">,</span><span class="w"> </span><span class="nx">compute</span><span class="o">:</span><span class="w"> </span><span class="p">(</span><span class="nx">body</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nx">body</span><span class="p">.</span><span class="nx">length</span><span class="w"> </span><span class="p">});</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="p">&gt;{</span><span class="nx">length</span><span class="p">}</span><span class="o">/</span><span class="mf">500</span><span class="p">&lt;/</span><span class="nt">p</span><span class="p">&gt;;</span>
+<span class="p">}</span>
+
+<span class="kd">function</span><span class="w"> </span><span class="nx">TitleError</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">errors</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useFormState</span><span class="p">&lt;</span><span class="nt">NoteValues</span><span class="p">&gt;({</span><span class="w"> </span><span class="nx">name</span><span class="o">:</span><span class="w"> </span><span class="s1">'title'</span><span class="w"> </span><span class="p">});</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="nx">errors</span><span class="p">.</span><span class="nx">title</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="w"> </span><span class="na">role</span><span class="o">=</span><span class="s">"alert"</span><span class="p">&gt;{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">title</span><span class="p">.</span><span class="nx">message</span><span class="p">}&lt;/</span><span class="nt">p</span><span class="p">&gt;</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="kc">null</span><span class="p">;</span>
+<span class="p">}</span>
+
+<span class="kd">function</span><span class="w"> </span><span class="nx">Fields</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">register</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useNoteForm</span><span class="p">();</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="p">&lt;&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">input</span><span class="w"> </span><span class="na">aria-label</span><span class="o">=</span><span class="s">"Title"</span><span class="w"> </span><span class="p">{</span><span class="na">...register</span><span class="err">('</span><span class="na">title</span><span class="err">',</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="na">required</span><span class="err">:</span><span class="w"> </span><span class="err">'</span><span class="na">Add</span><span class="w"> </span><span class="na">a</span><span class="w"> </span><span class="na">title</span><span class="err">'</span><span class="w"> </span><span class="p">}</span><span class="err">)</span><span class="p">}</span><span class="w"> </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">TitleError</span><span class="w"> </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">textarea</span><span class="w"> </span><span class="na">aria-label</span><span class="o">=</span><span class="s">"Body"</span><span class="w"> </span><span class="p">{</span><span class="na">...register</span><span class="err">('</span><span class="na">body</span><span class="err">',</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="na">maxLength</span><span class="err">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="na">value</span><span class="err">:</span><span class="w"> </span><span class="na">500</span><span class="err">,</span><span class="w"> </span><span class="na">message</span><span class="err">:</span><span class="w"> </span><span class="err">'</span><span class="na">Too</span><span class="w"> </span><span class="na">long</span><span class="err">'</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span><span class="err">)</span><span class="p">}</span><span class="w"> </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">BodyCounter</span><span class="w"> </span><span class="p">/&gt;</span>
+<span class="w">    </span><span class="p">&lt;/&gt;</span>
+<span class="w">  </span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">NoteForm</span><span class="p">({</span><span class="w"> </span><span class="nx">onSave</span><span class="w"> </span><span class="p">}</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">onSave</span><span class="o">:</span><span class="w"> </span><span class="p">(</span><span class="nx">v</span><span class="o">:</span><span class="w"> </span><span class="kt">NoteValues</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nb">Promise</span><span class="p">&lt;</span><span class="nt">void</span><span class="p">&gt;</span><span class="w"> </span><span class="p">})</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">methods</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useForm</span><span class="p">&lt;</span><span class="nt">NoteValues</span><span class="p">&gt;({</span><span class="w"> </span><span class="nx">defaultValues</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">title</span><span class="o">:</span><span class="w"> </span><span class="s1">''</span><span class="p">,</span><span class="w"> </span><span class="nx">body</span><span class="o">:</span><span class="w"> </span><span class="s1">''</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">});</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">subscribe</span><span class="p">,</span><span class="w"> </span><span class="nx">handleSubmit</span><span class="p">,</span><span class="w"> </span><span class="nx">control</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">methods</span><span class="p">;</span>
+
+<span class="w">  </span><span class="nx">useEffect</span><span class="p">(()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="nx">timer</span><span class="o">:</span><span class="w"> </span><span class="kt">ReturnType</span><span class="p">&lt;</span><span class="nt">typeof</span><span class="w"> </span><span class="na">setTimeout</span><span class="p">&gt;</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="kc">undefined</span><span class="p">;</span>
+<span class="w">    </span><span class="kd">const</span><span class="w"> </span><span class="nx">unsubscribe</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">subscribe</span><span class="p">({</span>
+<span class="w">      </span><span class="nx">formState</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">values</span><span class="o">:</span><span class="w"> </span><span class="kt">true</span><span class="w"> </span><span class="p">},</span>
+<span class="w">      </span><span class="nx">callback</span><span class="o">:</span><span class="w"> </span><span class="p">({</span><span class="w"> </span><span class="nx">values</span><span class="w"> </span><span class="p">})</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nx">clearTimeout</span><span class="p">(</span><span class="nx">timer</span><span class="p">);</span>
+<span class="w">        </span><span class="nx">timer</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">setTimeout</span><span class="p">(()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">saveDraft</span><span class="p">(</span><span class="nx">values</span><span class="p">);</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="mf">500</span><span class="p">);</span>
+<span class="w">      </span><span class="p">},</span>
+<span class="w">    </span><span class="p">});</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="p">()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">unsubscribe</span><span class="p">();</span><span class="w"> </span><span class="nx">clearTimeout</span><span class="p">(</span><span class="nx">timer</span><span class="p">);</span><span class="w"> </span><span class="p">};</span>
+<span class="w">  </span><span class="p">},</span><span class="w"> </span><span class="p">[</span><span class="nx">subscribe</span><span class="p">]);</span>
+
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="p">&lt;</span><span class="nt">FormProvider</span><span class="w"> </span><span class="p">{</span><span class="na">...methods</span><span class="p">}&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">form</span><span class="w"> </span><span class="na">onSubmit</span><span class="o">=</span><span class="p">{</span><span class="nx">handleSubmit</span><span class="p">(</span><span class="nx">onSave</span><span class="p">)}&gt;</span>
+<span class="w">        </span><span class="p">&lt;</span><span class="nt">Fields</span><span class="w"> </span><span class="p">/&gt;</span>
+<span class="w">        </span><span class="p">&lt;</span><span class="nt">FormState</span><span class="w"> </span><span class="na">control</span><span class="o">=</span><span class="p">{</span><span class="nx">control</span><span class="p">}</span><span class="w"> </span><span class="na">render</span><span class="o">=</span><span class="p">{({</span><span class="w"> </span><span class="nx">isDirty</span><span class="p">,</span><span class="w"> </span><span class="nx">isSubmitting</span><span class="w"> </span><span class="p">})</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">(</span>
+<span class="w">          </span><span class="p">&lt;</span><span class="nt">button</span><span class="w"> </span><span class="na">type</span><span class="o">=</span><span class="s">"submit"</span><span class="w"> </span><span class="na">disabled</span><span class="o">=</span><span class="p">{</span><span class="o">!</span><span class="nx">isDirty</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">isSubmitting</span><span class="p">}&gt;</span><span class="nx">Save</span><span class="p">&lt;/</span><span class="nt">button</span><span class="p">&gt;</span>
+<span class="w">        </span><span class="p">)}</span><span class="w"> </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">&lt;/</span><span class="nt">form</span><span class="p">&gt;</span>
+<span class="w">    </span><span class="p">&lt;/</span><span class="nt">FormProvider</span><span class="p">&gt;</span>
+<span class="w">  </span><span class="p">);</span>
+<span class="p">}</span></code></pre></figure>
+<p><code>NoteForm</code> and <code>Fields</code> render once; typing in the body re-renders only <code>BodyCounter</code>; the title error re-renders only <code>TitleError</code>; drafts save without renders.</p>
+<h2 id="createformcontrol-7-55"><code>createFormControl</code> [7.55]</h2>
+<p><code>createFormControl(useFormProps)</code> creates a form outside React and returns <code>formControl</code>, <code>control</code>, <code>subscribe</code> and all <code>useForm</code> methods. Connect it with <code>useForm({ formControl })</code>; don't also use <code>FormProvider</code>. Create it <strong>once per form instance</strong> (<code>useState(() =&gt; createFormControl({...}))</code>): a module-level control is shared by every component and, under SSR, every request. Useful for toolbars outside the form tree and for tests.</p>
+<h2 id="measuring">Measuring</h2>
+<p>Measure with the React DevTools Profiler (or a temporary <code>console.count</code>) before optimizing. <code>DevTool</code> subscribes to everything: remove it before measuring.</p>
+<h2 id="sources">Sources</h2>
+<ul>
+<li><a class="ext" href="https://react-hook-form.com/faqs">https://react-hook-form.com/faqs</a> (watch vs useWatch vs subscribe vs getValues; React Compiler)</li>
+<li><a class="ext" href="https://react-hook-form.com/advanced-usage/isolating-subscriptions">https://react-hook-form.com/advanced-usage/isolating-subscriptions</a></li>
+<li><a class="ext" href="https://react-hook-form.com/advanced-usage/formprovider-performance">https://react-hook-form.com/advanced-usage/formprovider-performance</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/usewatch">https://react-hook-form.com/docs/usewatch</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/useformstate">https://react-hook-form.com/docs/useformstate</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/useform/formstate">https://react-hook-form.com/docs/useform/formstate</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/useform/subscribe">https://react-hook-form.com/docs/useform/subscribe</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/useform/getfieldstate">https://react-hook-form.com/docs/useform/getfieldstate</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/createFormControl">https://react-hook-form.com/docs/createFormControl</a></li>
+<li><code>babel-plugin-react-compiler@1.0.0</code> <code>DefaultModuleTypeProvider</code> (react-hook-form entry)</li>
+<li>Local test: vitest 5.1.2 + jsdom, React 19.3.1, with and without the compiler preset</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in react-hook-form/.</footer>
+</body>
+</html>

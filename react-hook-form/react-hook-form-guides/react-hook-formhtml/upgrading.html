@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Upgrading: 7.x changes, retired packages, v8 beta</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="forms-and-validation.html">Forms & Validation</a><a href="schema-validation.html">Schemas</a><a href="controlled-inputs.html">Controlled inputs</a><a href="field-arrays.html">Field arrays</a><a href="state-and-performance.html">State & Performance</a><a href="loading-and-submitting.html">Load & Submit</a><a href="tooling-and-testing.html">Tooling & Testing</a><a href="upgrading.html" aria-current="page">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="upgrading-7-x-changes-retired-packages-v8-beta">Upgrading: 7.x changes, retired packages, v8 beta</h1>
+<p>Read when: a project is on an older 7.x, uses <code>@hookform/devtools</code> or <code>@hookform/error-message</code>, mentions v8, or code here does not match what the project's installed version accepts.</p>
+<h2 id="rules">Rules</h2>
+<ul>
+<li>Check the installed version first (<code>npm ls react-hook-form</code>). Features tagged <code>[7.x]</code> in this guide need at least that version; on an older one, use the fallback below or ask before upgrading.</li>
+<li>Upgrading within 7.x is safe (semver minor; the changelog shows fixes and additions only). Upgrade <code>@hookform/resolvers</code> alongside it: resolvers 5+ require <code>react-hook-form ^7.55.0</code>.</li>
+<li>Do <strong>not</strong> move to <code>8.0.0-beta.*</code> unless asked. It is a beta; <code>@hookform/resolvers</code> and UI-library wrappers target v7.</li>
+</ul>
+<h2 id="7-x-additions-and-their-fallbacks">7.x additions and their fallbacks</h2>
+<table>
+<thead>
+<tr>
+<th>Added</th>
+<th>Feature</th>
+<th>On an older 7.x</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>7.55</td>
+<td><code>createFormControl</code>, <code>subscribe</code></td>
+<td><code>watch(callback)</code> in an effect</td>
+</tr>
+<tr>
+<td>7.56</td>
+<td><code>formState.isReady</code>; reactive <code>mode</code>/<code>reValidateMode</code></td>
+<td>remount with a <code>key</code> to change mode</td>
+</tr>
+<tr>
+<td>7.60</td>
+<td><code>reset(…, { keepFieldsRef })</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td>7.61</td>
+<td><code>useWatch({ compute })</code></td>
+<td><code>useWatch</code>, then derive (re-renders on every change)</td>
+</tr>
+<tr>
+<td>7.63</td>
+<td><code>getValues(undefined, { dirtyFields, touchedFields })</code></td>
+<td>filter with <code>formState.dirtyFields</code></td>
+</tr>
+<tr>
+<td>7.65 / 7.69</td>
+<td><code>&lt;Watch&gt;</code> (prop <code>name</code> from 7.69; <code>names</code> is deprecated)</td>
+<td>a small child component with <code>useWatch</code></td>
+</tr>
+<tr>
+<td>7.66</td>
+<td><code>useWatch</code>/<code>useController</code> react to <code>name</code> changes</td>
+<td><code>key</code> the component by name</td>
+</tr>
+<tr>
+<td>7.67 / 7.81</td>
+<td><code>useController</code> <code>exact</code> (default <code>true</code>), ancestor matching</td>
+<td>—</td>
+</tr>
+<tr>
+<td>7.68</td>
+<td><code>&lt;FormState&gt;</code> (alias <code>FormStateSubscribe</code>)</td>
+<td>child component with <code>useFormState</code></td>
+</tr>
+<tr>
+<td>7.72</td>
+<td>form-level <code>validate</code></td>
+<td>resolver, or <code>validate</code> on one field + <code>deps</code></td>
+</tr>
+<tr>
+<td>7.74</td>
+<td><code>setValues</code></td>
+<td>several <code>setValue</code> calls</td>
+</tr>
+<tr>
+<td>7.77</td>
+<td><code>resetDefaultValues</code></td>
+<td><code>reset(saved)</code> in an effect on <code>isSubmitSuccessful</code></td>
+</tr>
+<tr>
+<td>7.79 / 7.80</td>
+<td><code>useFieldArray</code> <code>disabled</code> (whole array / per row)</td>
+<td><code>disabled</code> on each input</td>
+</tr>
+<tr>
+<td>7.81</td>
+<td><code>&lt;FieldArray&gt;</code></td>
+<td><code>useFieldArray</code></td>
+</tr>
+<tr>
+<td>7.82</td>
+<td><code>setValue(…, { delayError })</code></td>
+<td><code>useForm({ delayError })</code></td>
+</tr>
+<tr>
+<td>7.84</td>
+<td><code>handleSubmit</code> resolves to <code>onValid</code>'s result; <code>&lt;Form action={fn}&gt;</code></td>
+<td>return via a closure variable</td>
+</tr>
+<tr>
+<td>7.85</td>
+<td>React <code>&lt;Activity&gt;</code> support</td>
+<td>—</td>
+</tr>
+<tr>
+<td>7.86</td>
+<td><code>getErrors</code></td>
+<td><code>getFieldState(name).error</code> or <code>formState.errors</code></td>
+</tr>
+<tr>
+<td>7.87</td>
+<td><code>trigger(…, { shouldTouch })</code>; <code>OpaqueTypes</code></td>
+<td><code>setValue</code> with <code>shouldTouch</code></td>
+</tr>
+<tr>
+<td>7.88</td>
+<td>built-in <code>&lt;ErrorMessage&gt;</code></td>
+<td><code>@hookform/error-message</code></td>
+</tr>
+<tr>
+<td>7.89</td>
+<td>optional <code>@types/react</code> peer dependency</td>
+<td>—</td>
+</tr>
+<tr>
+<td>7.93</td>
+<td>built-in <code>DevTool</code> (<code>react-hook-form/devtools</code>)</td>
+<td><code>@hookform/devtools</code></td>
+</tr>
+</tbody>
+</table>
+<p>Older items still worth knowing: <code>resetField</code> 7.19, <code>getFieldState</code> 7.25, <code>useFieldArray</code> <code>rules</code> 7.34, <code>values</code> and async <code>defaultValues</code>/<code>isLoading</code> 7.41, <code>&lt;Form&gt;</code> 7.44, <code>Controller</code> <code>disabled</code> 7.46, <code>useForm({ disabled })</code> 7.48, <code>errors</code> prop 7.49.</p>
+<h2 id="retired-packages">Retired packages</h2>
+<table>
+<thead>
+<tr>
+<th>Package</th>
+<th>Replace with</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>@hookform/devtools</code> 4.4.0</td>
+<td><code>import { DevTool } from 'react-hook-form/devtools'</code></td>
+<td>same <code>control</code>/<code>placement</code>/<code>id</code>/<code>styles</code> props</td>
+</tr>
+<tr>
+<td><code>@hookform/error-message</code> 2.0.1 (last release 2022)</td>
+<td><code>import { ErrorMessage } from 'react-hook-form'</code></td>
+<td>keeps <code>name</code>/<code>as</code>/<code>render</code>; drop the <code>errors</code> prop: it reads <code>control</code> (or <code>FormProvider</code>)</td>
+</tr>
+<tr>
+<td><code>NestedValue</code> type</td>
+<td><code>OpaqueTypes</code> [7.87] or a plain type</td>
+<td>deprecated since 7.33, still exported in 7.93</td>
+</tr>
+</tbody>
+</table>
+<p>When you replace one, swap the import and delete the dependency; behaviour differences are minor (the built-in <code>ErrorMessage</code> subscribes to its own field).</p>
+<h2 id="hookform-resolvers"><code>@hookform/resolvers</code></h2>
+<ul>
+<li>5.x: three-generic inference (<code>useForm</code> infers input/output from the schema); Zod 4 support (also Zod 3 via <code>zod/v3</code>).</li>
+<li>6.0: breaking only for the Effect resolver (Effect v4). 7.0: breaking only for the TypeBox resolver (TypeBox 1.x). Other resolvers are unchanged, so 5 -&gt; 7 is a version bump for Zod/Yup/Valibot users.</li>
+</ul>
+<h2 id="v8-beta-8-0-0-beta-5">v8 beta (8.0.0-beta.5)</h2>
+<p>Install: <code>npm install react-hook-form@beta</code>. Changes:</p>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>v7</th>
+<th>v8</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>React Compiler</td>
+<td>partly unsupported (see <a href="state-and-performance.html">state-and-performance.md</a>)</td>
+<td>supported: <code>register</code>, <code>watch</code>, <code>getValues</code>, <code>getErrors</code>, <code>getFieldState</code> get a <strong>new reference on every form-state update</strong></td>
+</tr>
+<tr>
+<td>Effects</td>
+<td><code>useEffect(() =&gt; register('x'), [register])</code> runs once</td>
+<td>runs again on every update: register during render; react to values with <code>subscribe</code></td>
+</tr>
+<tr>
+<td>Primitive field arrays</td>
+<td>rows must be objects (<code>{ value: string }[]</code>)</td>
+<td><code>string[]</code> works; each row is <code>{ value, key }</code></td>
+</tr>
+<tr>
+<td>Row identity</td>
+<td><code>fields[i].id</code>, <code>keyName</code> option</td>
+<td><code>fields[i].key</code>; <code>keyName</code> removed; <code>id</code>/<code>key</code> in data no longer collide</td>
+</tr>
+<tr>
+<td><code>&lt;Watch&gt;</code></td>
+<td><code>names</code> (deprecated) or <code>name</code></td>
+<td><code>name</code> only</td>
+</tr>
+<tr>
+<td><code>watch(callback)</code></td>
+<td>supported</td>
+<td>removed (with <code>WatchObserver</code>): use <code>subscribe</code></td>
+</tr>
+<tr>
+<td>Types</td>
+<td><code>any</code> in callbacks, <code>TContext = any</code></td>
+<td><code>unknown</code>: annotate <code>setValueAs</code>/<code>onChange</code>/<code>onBlur</code> params, type resolver context</td>
+</tr>
+<tr>
+<td>Controller ref</td>
+<td>RHF stores a proxy</td>
+<td>stores the element passed to <code>field.ref</code> (affects <code>FieldError.ref</code>, <code>setFocus</code>)</td>
+</tr>
+<tr>
+<td><code>valueAsDate</code> empty</td>
+<td><code>Invalid Date</code></td>
+<td><code>null</code></td>
+</tr>
+<tr>
+<td><code>setValue</code> on a field array</td>
+<td>updates rows</td>
+<td>unchanged in beta.5 (a change is planned); use <code>replace</code> in both</td>
+</tr>
+</tbody>
+</table>
+<p>Writing v7 code that ports cleanly: use <code>fields[i].id</code> only as the React <code>key</code>; use <code>subscribe</code>, not <code>watch(callback)</code>; use <code>&lt;Watch name&gt;</code>; annotate callback parameters; check <code>valueAsDate</code> results with <code>instanceof Date &amp;&amp; !Number.isNaN(d.getTime())</code>; never list <code>register</code>/<code>getValues</code> in effect dependencies you expect to run once.</p>
+<h2 id="sources">Sources</h2>
+<ul>
+<li><a class="ext" href="https://github.com/react-hook-form/react-hook-form/blob/master/CHANGELOG.md">https://github.com/react-hook-form/react-hook-form/blob/master/CHANGELOG.md</a></li>
+<li><a class="ext" href="https://react-hook-form.com/migrate-v7-to-v8">https://react-hook-form.com/migrate-v7-to-v8</a> (documentation repo <code>src/content/migrate-v7-to-v8.mdx</code>)</li>
+<li><a class="ext" href="https://github.com/react-hook-form/resolvers/releases">https://github.com/react-hook-form/resolvers/releases</a></li>
+<li><a class="ext" href="https://www.npmjs.com/package/react-hook-form?activeTab=versions">https://www.npmjs.com/package/react-hook-form?activeTab=versions</a> (<code>latest</code> 7.93.0, <code>beta</code> 8.0.0-beta.5)</li>
+<li><a class="ext" href="https://www.npmjs.com/package/@hookform/devtools">https://www.npmjs.com/package/@hookform/devtools</a>, <a class="ext" href="https://www.npmjs.com/package/@hookform/error-message">https://www.npmjs.com/package/@hookform/error-message</a></li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in react-hook-form/.</footer>
+</body>
+</html>

@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Controlled inputs: Controller and useController</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="forms-and-validation.html">Forms & Validation</a><a href="schema-validation.html">Schemas</a><a href="controlled-inputs.html" aria-current="page">Controlled inputs</a><a href="field-arrays.html">Field arrays</a><a href="state-and-performance.html">State & Performance</a><a href="loading-and-submitting.html">Load & Submit</a><a href="tooling-and-testing.html">Tooling & Testing</a><a href="upgrading.html">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="controlled-inputs-controller-and-usecontroller">Controlled inputs: <code>Controller</code> and <code>useController</code></h1>
+<p>Read when: wiring a UI-library component (select, date picker, slider, switch, rich text), building a reusable typed field component, or fixing focus/ref problems.</p>
+<h2 id="which-api">Which API</h2>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Native <code>input</code>/<code>select</code>/<code>textarea</code></td>
+<td><code>register</code></td>
+</tr>
+<tr>
+<td>Your component that passes <code>ref</code> and change events to a native input</td>
+<td><code>register</code> (React 19: <code>ref</code> is a normal prop, no <code>forwardRef</code>)</td>
+</tr>
+<tr>
+<td>Exposes the native input under another prop (<code>inputRef</code>)</td>
+<td><code>const { ref, ...rest } = register('x')</code>, then <code>inputRef={ref} {...rest}</code></td>
+</tr>
+<tr>
+<td>Only accepts <code>value</code>/<code>onChange</code>, or calls <code>onChange(value)</code></td>
+<td><code>useController</code> (reusable) or <code>&lt;Controller render&gt;</code> (inline)</td>
+</tr>
+</tbody>
+</table>
+<p>To push outside data into the form you don't need <code>Controller</code>: use <code>useForm({ values })</code> (<a href="loading-and-submitting.html">loading-and-submitting.md</a>).</p>
+<h2 id="usecontroller-props-controller-props-render"><code>useController(props)</code> / <code>&lt;Controller {...props} render={...} /&gt;</code></h2>
+<p>Props:</p>
+<ul>
+<li><code>name</code> (required, reactive [7.66]), <code>control</code> (optional under <code>FormProvider</code>).</li>
+<li><code>rules</code>: <code>required</code>, <code>min</code>, <code>max</code>, <code>minLength</code>, <code>maxLength</code>, <code>pattern</code>, <code>validate</code> (no <code>valueAsNumber</code>/<code>valueAsDate</code>/<code>setValueAs</code>: convert in <code>onChange</code>). Ignored with a resolver.</li>
+<li><code>defaultValue</code>: only read on first registration; prefer <code>useForm({ defaultValues })</code>. Never <code>undefined</code>.</li>
+<li><code>disabled</code> [7.46]: value omitted from submit data, exposed as <code>field.disabled</code>.</li>
+<li><code>shouldUnregister</code>: avoid inside field arrays.</li>
+<li><code>exact</code> (default <strong>true</strong> here, unlike <code>useWatch</code>/<code>useFormState</code>) [7.67]: reacts to its own path and ancestors being set (<code>setValue('users.0', …)</code> updates <code>users.0.name</code>) [7.81].</li>
+</ul>
+<p>Returns:</p>
+<ul>
+<li><code>field</code>: <code>value</code>, <code>onChange</code>, <code>onBlur</code>, <code>name</code>, <code>ref</code>, <code>disabled</code>. <code>onChange</code> accepts an event (reads <code>target.checked</code> for checkboxes, <code>target.files</code> for files, else <code>target.value</code>; any object with <code>target</code> counts as an event) or a plain value. Never call it with <code>undefined</code>: use <code>null</code> or <code>''</code>.</li>
+<li><code>fieldState</code>: <code>invalid</code>, <code>isTouched</code>, <code>isDirty</code>, <code>isValidating</code>, <code>error</code>.</li>
+<li><code>formState</code>: the whole form state (Proxy; reading a key subscribes this component).</li>
+</ul>
+<p>Rules:</p>
+<ul>
+<li>Wire <code>onBlur</code>: touched state and <code>onBlur</code>/<code>onTouched</code> modes depend on it.</li>
+<li>Pass <code>field.ref</code> to the focusable element so error focus and <code>setFocus</code> work. If the component has no DOM ref, pass an object: <code>ref={(i) =&gt; field.ref(i &amp;&amp; { focus: () =&gt; i.focusInput() })}</code>.</li>
+<li>Don't also <code>register</code> the same name. Don't mirror the value in <code>useState</code> (except a text draft, below).</li>
+<li>One <code>useController</code> per component; rename <code>field</code> if you need two (<code>const { field: start } = …</code>), or use <code>Controller</code>.</li>
+<li>No <code>defaultValue</code> -&gt; <code>field.value</code> is <code>undefined</code> on first render -&gt; React's &quot;uncontrolled to controlled&quot; warning.</li>
+</ul>
+<h2 id="reusable-typed-field">Reusable typed field</h2>
+<figure class="code"><figcaption>TSX</figcaption><pre class="hl"><code><span class="k">import</span><span class="w"> </span><span class="kr">type</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">ComponentProps</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react'</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">useController</span><span class="p">,</span><span class="w"> </span><span class="nx">useForm</span><span class="p">,</span><span class="w"> </span><span class="kr">type</span><span class="w"> </span><span class="nx">FieldValues</span><span class="p">,</span><span class="w"> </span><span class="kr">type</span><span class="w"> </span><span class="nx">UseControllerProps</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react-hook-form'</span><span class="p">;</span>
+
+<span class="c1">// A third-party controlled component (stand-in for a UI library select).</span>
+<span class="kr">declare</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">Select</span><span class="p">(</span><span class="nx">props</span><span class="o">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nx">id</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">;</span>
+<span class="w">  </span><span class="nx">value</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="kc">null</span><span class="p">;</span>
+<span class="w">  </span><span class="nx">options</span><span class="o">:</span><span class="w"> </span><span class="kt">readonly</span><span class="w"> </span><span class="kt">string</span><span class="p">[];</span>
+<span class="w">  </span><span class="nx">onChange</span><span class="o">:</span><span class="w"> </span><span class="p">(</span><span class="nx">value</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="kc">null</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="ow">void</span><span class="p">;</span>
+<span class="w">  </span><span class="nx">onBlur</span><span class="o">:</span><span class="w"> </span><span class="p">()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="ow">void</span><span class="p">;</span>
+<span class="w">  </span><span class="nx">ref</span><span class="o">:</span><span class="w"> </span><span class="p">(</span><span class="nx">instance</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">focus</span><span class="o">:</span><span class="w"> </span><span class="p">()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="ow">void</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="kc">null</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="ow">void</span><span class="p">;</span>
+<span class="w">  </span><span class="nx">disabled?</span><span class="o">:</span><span class="w"> </span><span class="kt">boolean</span><span class="p">;</span>
+<span class="p">})</span><span class="o">:</span><span class="w"> </span><span class="nx">React</span><span class="p">.</span><span class="nx">JSX</span><span class="p">.</span><span class="nx">Element</span><span class="p">;</span>
+
+<span class="kr">type</span><span class="w"> </span><span class="nx">SelectFieldProps</span><span class="p">&lt;</span><span class="nt">T</span><span class="w"> </span><span class="na">extends</span><span class="w"> </span><span class="na">FieldValues</span><span class="p">&gt;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">UseControllerProps</span><span class="p">&lt;</span><span class="nt">T</span><span class="p">&gt;</span><span class="w"> </span><span class="o">&amp;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nx">label</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">;</span>
+<span class="w">  </span><span class="nx">options</span><span class="o">:</span><span class="w"> </span><span class="kt">readonly</span><span class="w"> </span><span class="kt">string</span><span class="p">[];</span>
+<span class="p">};</span>
+
+<span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">SelectField</span><span class="p">&lt;</span><span class="nt">T</span><span class="w"> </span><span class="na">extends</span><span class="w"> </span><span class="na">FieldValues</span><span class="p">&gt;({</span><span class="w"> </span><span class="nx">label</span><span class="p">,</span><span class="w"> </span><span class="nx">options</span><span class="p">,</span><span class="w"> </span><span class="p">...</span><span class="nx">controllerProps</span><span class="w"> </span><span class="p">}</span><span class="o">:</span><span class="w"> </span><span class="nx">SelectFieldProps</span><span class="p">&lt;</span><span class="nt">T</span><span class="p">&gt;)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="c1">// Take `ref` out of `field`: reading `field.x` after passing `field.ref` trips react-hooks/refs.</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">field</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">ref</span><span class="p">,</span><span class="w"> </span><span class="p">...</span><span class="nx">field</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="nx">fieldState</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useController</span><span class="p">(</span><span class="nx">controllerProps</span><span class="p">);</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="p">&lt;</span><span class="nt">div</span><span class="p">&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">label</span><span class="w"> </span><span class="na">htmlFor</span><span class="o">=</span><span class="p">{</span><span class="nx">field</span><span class="p">.</span><span class="nx">name</span><span class="p">}&gt;{</span><span class="nx">label</span><span class="p">}&lt;/</span><span class="nt">label</span><span class="p">&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">Select</span>
+<span class="w">        </span><span class="na">id</span><span class="o">=</span><span class="p">{</span><span class="nx">field</span><span class="p">.</span><span class="nx">name</span><span class="p">}</span>
+<span class="w">        </span><span class="na">options</span><span class="o">=</span><span class="p">{</span><span class="nx">options</span><span class="p">}</span>
+<span class="w">        </span><span class="na">value</span><span class="o">=</span><span class="p">{</span><span class="nx">field</span><span class="p">.</span><span class="nx">value</span><span class="p">}</span>
+<span class="w">        </span><span class="na">onChange</span><span class="o">=</span><span class="p">{</span><span class="nx">field</span><span class="p">.</span><span class="nx">onChange</span><span class="p">}</span>
+<span class="w">        </span><span class="na">onBlur</span><span class="o">=</span><span class="p">{</span><span class="nx">field</span><span class="p">.</span><span class="nx">onBlur</span><span class="p">}</span>
+<span class="w">        </span><span class="na">ref</span><span class="o">=</span><span class="p">{</span><span class="nx">ref</span><span class="p">}</span>
+<span class="w">        </span><span class="na">disabled</span><span class="o">=</span><span class="p">{</span><span class="nx">field</span><span class="p">.</span><span class="nx">disabled</span><span class="p">}</span>
+<span class="w">      </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">{</span><span class="nx">fieldState</span><span class="p">.</span><span class="nx">error</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="w"> </span><span class="na">role</span><span class="o">=</span><span class="s">"alert"</span><span class="p">&gt;{</span><span class="nx">fieldState</span><span class="p">.</span><span class="nx">error</span><span class="p">.</span><span class="nx">message</span><span class="p">}&lt;/</span><span class="nt">p</span><span class="p">&gt;}</span>
+<span class="w">    </span><span class="p">&lt;/</span><span class="nt">div</span><span class="p">&gt;</span>
+<span class="w">  </span><span class="p">);</span>
+<span class="p">}</span>
+
+<span class="c1">// A design-system input that works with `register`: React 19 passes `ref` through props.</span>
+<span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">TextInput</span><span class="p">(</span><span class="nx">props</span><span class="o">:</span><span class="w"> </span><span class="kt">ComponentProps</span><span class="o">&lt;</span><span class="s1">'input'</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">input</span><span class="w"> </span><span class="na">className</span><span class="o">=</span><span class="s">"text-input"</span><span class="w"> </span><span class="p">{</span><span class="na">...props</span><span class="p">}</span><span class="w"> </span><span class="p">/&gt;;</span>
+<span class="p">}</span>
+
+<span class="kd">interface</span><span class="w"> </span><span class="nx">ShippingValues</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">country</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="kc">null</span><span class="p">;</span><span class="w"> </span><span class="nx">postcode</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="p">}</span>
+
+<span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">ShippingForm</span><span class="p">({</span><span class="w"> </span><span class="nx">onSave</span><span class="w"> </span><span class="p">}</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">onSave</span><span class="o">:</span><span class="w"> </span><span class="p">(</span><span class="nx">v</span><span class="o">:</span><span class="w"> </span><span class="kt">ShippingValues</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="nb">Promise</span><span class="p">&lt;</span><span class="nt">void</span><span class="p">&gt;</span><span class="w"> </span><span class="p">})</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">control</span><span class="p">,</span><span class="w"> </span><span class="nx">register</span><span class="p">,</span><span class="w"> </span><span class="nx">handleSubmit</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useForm</span><span class="p">&lt;</span><span class="nt">ShippingValues</span><span class="p">&gt;({</span>
+<span class="w">    </span><span class="nx">defaultValues</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">country</span><span class="o">:</span><span class="w"> </span><span class="kt">null</span><span class="p">,</span><span class="w"> </span><span class="nx">postcode</span><span class="o">:</span><span class="w"> </span><span class="s1">''</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="p">});</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="p">&lt;</span><span class="nt">form</span><span class="w"> </span><span class="na">onSubmit</span><span class="o">=</span><span class="p">{</span><span class="nx">handleSubmit</span><span class="p">(</span><span class="nx">onSave</span><span class="p">)}&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">SelectField</span><span class="w"> </span><span class="na">control</span><span class="o">=</span><span class="p">{</span><span class="nx">control</span><span class="p">}</span><span class="w"> </span><span class="na">name</span><span class="o">=</span><span class="s">"country"</span><span class="w"> </span><span class="na">label</span><span class="o">=</span><span class="s">"Country"</span><span class="w"> </span><span class="na">options</span><span class="o">=</span><span class="p">{[</span><span class="s1">'NL'</span><span class="p">,</span><span class="w"> </span><span class="s1">'DE'</span><span class="p">,</span><span class="w"> </span><span class="s1">'FR'</span><span class="p">]}</span>
+<span class="w">        </span><span class="na">rules</span><span class="o">=</span><span class="p">{{</span><span class="w"> </span><span class="nx">required</span><span class="o">:</span><span class="w"> </span><span class="s1">'Choose a country'</span><span class="w"> </span><span class="p">}}</span><span class="w"> </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">TextInput</span><span class="w"> </span><span class="na">aria-label</span><span class="o">=</span><span class="s">"Postcode"</span><span class="w"> </span><span class="p">{</span><span class="na">...register</span><span class="err">('</span><span class="na">postcode</span><span class="err">',</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="na">required</span><span class="err">:</span><span class="w"> </span><span class="err">'</span><span class="na">Enter</span><span class="w"> </span><span class="na">a</span><span class="w"> </span><span class="na">postcode</span><span class="err">'</span><span class="w"> </span><span class="p">}</span><span class="err">)</span><span class="p">}</span><span class="w"> </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">button</span><span class="w"> </span><span class="na">type</span><span class="o">=</span><span class="s">"submit"</span><span class="p">&gt;</span><span class="nx">Save</span><span class="p">&lt;/</span><span class="nt">button</span><span class="p">&gt;</span>
+<span class="w">    </span><span class="p">&lt;/</span><span class="nt">form</span><span class="p">&gt;</span>
+<span class="w">  </span><span class="p">);</span>
+<span class="p">}</span></code></pre></figure>
+<ul>
+<li><code>name</code> is checked against the form that owns <code>control</code>. A prop typed <code>Control&lt;FieldValues&gt;</code> won't accept a specific form's control: make the component generic as above.</li>
+<li>In a generic component <code>field.value</code> is not narrowed (it is assignable to anything): the component's own prop types are the only check, so keep them honest.</li>
+<li>Lint (<code>eslint-plugin-react-hooks</code> 7.1.1): <code>ref={field.ref}</code> makes the compiler treat <code>field</code> as a ref, so any <code>field.value</code>/<code>field.name</code> read in render is a <code>react-hooks/refs</code> error (and the compiler skips the component). Spread <code>{...field}</code>, or destructure <code>ref</code> out first as above.</li>
+</ul>
+<h2 id="inline-controller">Inline <code>Controller</code></h2>
+<figure class="code"><figcaption>TSX</figcaption><pre class="hl"><code><span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">Controller</span><span class="p">,</span><span class="w"> </span><span class="nx">useForm</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react-hook-form'</span><span class="p">;</span>
+
+<span class="kd">interface</span><span class="w"> </span><span class="nx">Order</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">quantity</span><span class="o">:</span><span class="w"> </span><span class="kt">number</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="kc">null</span><span class="p">;</span><span class="w"> </span><span class="nx">giftWrap</span><span class="o">:</span><span class="w"> </span><span class="kt">boolean</span><span class="w"> </span><span class="p">}</span>
+
+<span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">OrderForm</span><span class="p">({</span><span class="w"> </span><span class="nx">onSave</span><span class="w"> </span><span class="p">}</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">onSave</span><span class="o">:</span><span class="w"> </span><span class="p">(</span><span class="nx">o</span><span class="o">:</span><span class="w"> </span><span class="kt">Order</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="ow">void</span><span class="w"> </span><span class="p">})</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">control</span><span class="p">,</span><span class="w"> </span><span class="nx">handleSubmit</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useForm</span><span class="p">&lt;</span><span class="nt">Order</span><span class="p">&gt;({</span><span class="w"> </span><span class="nx">defaultValues</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">quantity</span><span class="o">:</span><span class="w"> </span><span class="kt">null</span><span class="p">,</span><span class="w"> </span><span class="nx">giftWrap</span><span class="o">:</span><span class="w"> </span><span class="kt">false</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">});</span>
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="p">&lt;</span><span class="nt">form</span><span class="w"> </span><span class="na">onSubmit</span><span class="o">=</span><span class="p">{</span><span class="nx">handleSubmit</span><span class="p">(</span><span class="nx">onSave</span><span class="p">)}&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">Controller</span>
+<span class="w">        </span><span class="na">control</span><span class="o">=</span><span class="p">{</span><span class="nx">control</span><span class="p">}</span>
+<span class="w">        </span><span class="na">name</span><span class="o">=</span><span class="s">"quantity"</span>
+<span class="w">        </span><span class="na">rules</span><span class="o">=</span><span class="p">{{</span><span class="w"> </span><span class="nx">validate</span><span class="o">:</span><span class="w"> </span><span class="p">(</span><span class="nx">q</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">(</span><span class="nx">q</span><span class="w"> </span><span class="o">!==</span><span class="w"> </span><span class="kc">null</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nx">q</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mf">1</span><span class="p">)</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="s1">'Enter at least 1'</span><span class="w"> </span><span class="p">}}</span>
+<span class="w">        </span><span class="na">render</span><span class="o">=</span><span class="p">{({</span><span class="w"> </span><span class="nx">field</span><span class="p">,</span><span class="w"> </span><span class="nx">fieldState</span><span class="w"> </span><span class="p">})</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">(</span>
+<span class="w">          </span><span class="p">&lt;&gt;</span>
+<span class="w">            </span><span class="p">&lt;</span><span class="nt">input</span>
+<span class="w">              </span><span class="na">type</span><span class="o">=</span><span class="s">"number"</span>
+<span class="w">              </span><span class="na">aria-label</span><span class="o">=</span><span class="s">"Quantity"</span>
+<span class="w">              </span><span class="na">name</span><span class="o">=</span><span class="p">{</span><span class="nx">field</span><span class="p">.</span><span class="nx">name</span><span class="p">}</span>
+<span class="w">              </span><span class="na">ref</span><span class="o">=</span><span class="p">{</span><span class="nx">field</span><span class="p">.</span><span class="nx">ref</span><span class="p">}</span>
+<span class="w">              </span><span class="na">onBlur</span><span class="o">=</span><span class="p">{</span><span class="nx">field</span><span class="p">.</span><span class="nx">onBlur</span><span class="p">}</span>
+<span class="w">              </span><span class="na">value</span><span class="o">=</span><span class="p">{</span><span class="nx">field</span><span class="p">.</span><span class="nx">value</span><span class="w"> </span><span class="o">??</span><span class="w"> </span><span class="s1">''</span><span class="p">}</span>
+<span class="w">              </span><span class="na">onChange</span><span class="o">=</span><span class="p">{(</span><span class="nx">e</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">field</span><span class="p">.</span><span class="nx">onChange</span><span class="p">(</span><span class="nx">e</span><span class="p">.</span><span class="nx">target</span><span class="p">.</span><span class="nx">value</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">''</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="nx">null</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="kt">e.target.valueAsNumber</span><span class="p">);</span><span class="w"> </span><span class="p">}}</span>
+<span class="w">            </span><span class="p">/&gt;</span>
+<span class="w">            </span><span class="p">{</span><span class="nx">fieldState</span><span class="p">.</span><span class="nx">error</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="w"> </span><span class="na">role</span><span class="o">=</span><span class="s">"alert"</span><span class="p">&gt;{</span><span class="nx">fieldState</span><span class="p">.</span><span class="nx">error</span><span class="p">.</span><span class="nx">message</span><span class="p">}&lt;/</span><span class="nt">p</span><span class="p">&gt;}</span>
+<span class="w">          </span><span class="p">&lt;/&gt;</span>
+<span class="w">        </span><span class="p">)}</span>
+<span class="w">      </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">Controller</span>
+<span class="w">        </span><span class="na">control</span><span class="o">=</span><span class="p">{</span><span class="nx">control</span><span class="p">}</span>
+<span class="w">        </span><span class="na">name</span><span class="o">=</span><span class="s">"giftWrap"</span>
+<span class="w">        </span><span class="na">render</span><span class="o">=</span><span class="p">{({</span><span class="w"> </span><span class="nx">field</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">value</span><span class="p">,</span><span class="w"> </span><span class="p">...</span><span class="nx">field</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">})</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">(</span>
+<span class="w">          </span><span class="p">&lt;</span><span class="nt">label</span><span class="p">&gt;&lt;</span><span class="nt">input</span><span class="w"> </span><span class="na">type</span><span class="o">=</span><span class="s">"checkbox"</span><span class="w"> </span><span class="p">{</span><span class="na">...field</span><span class="p">}</span><span class="w"> </span><span class="na">checked</span><span class="o">=</span><span class="p">{</span><span class="nx">value</span><span class="p">}</span><span class="w"> </span><span class="p">/&gt;</span><span class="w"> </span><span class="nx">Gift</span><span class="w"> </span><span class="nx">wrap</span><span class="p">&lt;/</span><span class="nt">label</span><span class="p">&gt;</span>
+<span class="w">        </span><span class="p">)}</span>
+<span class="w">      </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">button</span><span class="w"> </span><span class="na">type</span><span class="o">=</span><span class="s">"submit"</span><span class="p">&gt;</span><span class="nx">Order</span><span class="p">&lt;/</span><span class="nt">button</span><span class="p">&gt;</span>
+<span class="w">    </span><span class="p">&lt;/</span><span class="nt">form</span><span class="p">&gt;</span>
+<span class="w">  </span><span class="p">);</span>
+<span class="p">}</span></code></pre></figure>
+<ul>
+<li>Checkboxes: pass <code>checked={value}</code>, not <code>value</code>; <code>field.onChange(event)</code> reads <code>target.checked</code>.</li>
+<li>Formatted inputs (currency, <code>12.5</code> while typing): keep the typed text in local state and send the parsed value with <code>field.onChange</code>; re-sync the text (or remount with a <code>key</code>) after <code>reset</code>/<code>setValue</code>.</li>
+</ul>
+<h2 id="ui-libraries">UI libraries</h2>
+<ul>
+<li>MUI <code>TextField</code>: <code>inputRef={field.ref}</code> (with <code>register</code>: <code>inputRef={ref}</code>).</li>
+<li>shadcn/ui <code>Form</code>/<code>FormField</code> wraps <code>FormProvider</code> + <code>Controller</code>; it is not RHF's submitting <code>&lt;Form&gt;</code> component. Spread <code>field</code> onto the control and keep every field in <code>defaultValues</code>.</li>
+<li>File input via <code>Controller</code>: <code>onChange={(e) =&gt; field.onChange(e.target.files)}</code> and don't pass <code>value</code>.</li>
+</ul>
+<h2 id="sources">Sources</h2>
+<ul>
+<li><a class="ext" href="https://react-hook-form.com/docs/usecontroller">https://react-hook-form.com/docs/usecontroller</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/usecontroller/controller">https://react-hook-form.com/docs/usecontroller/controller</a></li>
+<li><a class="ext" href="https://react-hook-form.com/advanced-usage/controlled-and-uncontrolled">https://react-hook-form.com/advanced-usage/controlled-and-uncontrolled</a></li>
+<li><a class="ext" href="https://react-hook-form.com/advanced-usage/transform-and-parse">https://react-hook-form.com/advanced-usage/transform-and-parse</a></li>
+<li><a class="ext" href="https://react-hook-form.com/integrations/shadcn-ui">https://react-hook-form.com/integrations/shadcn-ui</a></li>
+<li><a class="ext" href="https://react-hook-form.com/faqs">https://react-hook-form.com/faqs</a></li>
+<li><code>react-hook-form@7.93.0</code> source: <code>src/types/controller.ts</code>, <code>src/useController.ts</code></li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in react-hook-form/.</footer>
+</body>
+</html>

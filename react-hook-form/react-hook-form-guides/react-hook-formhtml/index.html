@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>React Hook Form 7.93 guide (React 19 + TypeScript)</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html" aria-current="page">Index</a><a href="forms-and-validation.html">Forms & Validation</a><a href="schema-validation.html">Schemas</a><a href="controlled-inputs.html">Controlled inputs</a><a href="field-arrays.html">Field arrays</a><a href="state-and-performance.html">State & Performance</a><a href="loading-and-submitting.html">Load & Submit</a><a href="tooling-and-testing.html">Tooling & Testing</a><a href="upgrading.html">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="react-hook-form-7-93-guide-react-19-typescript">React Hook Form 7.93 guide (React 19 + TypeScript)</h1>
+<p>Read this file, then <strong>only</strong> the file(s) your task needs. Versions checked 2026-12-06.</p>
+<h2 id="target-versions">Target versions</h2>
+<table>
+<thead>
+<tr>
+<th>Package</th>
+<th>Version</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>react-hook-form</code></td>
+<td>7.93.0 (<code>latest</code>; 8.0.0-beta.5 is on <code>beta</code>)</td>
+</tr>
+<tr>
+<td><code>@hookform/resolvers</code></td>
+<td>7.0.12 (needs <code>react-hook-form</code> &gt;= 7.55)</td>
+</tr>
+<tr>
+<td><code>zod</code></td>
+<td>4.6.7 (resolver accepts <code>^3.25 || ^4</code>)</td>
+</tr>
+<tr>
+<td><code>react</code> / <code>@types/react</code></td>
+<td>19.3.1 / 19.3.3 (RHF peer: <code>^16.8 || ^17 || ^18 || ^19</code>)</td>
+</tr>
+<tr>
+<td>TypeScript</td>
+<td>7.0.2 (RHF itself is tested against 6.x)</td>
+</tr>
+</tbody>
+</table>
+<p>Check <code>package.json</code> first. If the project pins an older 7.x, follow it and say so; many APIs here carry a <code>[7.xx]</code> tag with the version that added them. Do not upgrade unasked, and never move to the v8 beta unasked.</p>
+<h2 id="always">Always</h2>
+<ol>
+<li>Give <strong>every</strong> field a default in <code>useForm({ defaultValues })</code> (<code>''</code>, <code>0</code>, <code>null</code>, <code>[]</code>), never <code>undefined</code>. Dirty state, <code>reset</code> and controlled inputs depend on it.</li>
+<li>Type the form once: <code>useForm&lt;FormValues&gt;()</code>, or let a resolver infer it. With a transforming schema, use all three generics <code>&lt;Input, Context, Output&gt;</code>.</li>
+<li>Native <code>input</code>/<code>select</code>/<code>textarea</code> -&gt; <code>register</code>. Components that only take <code>value</code>/<code>onChange</code> -&gt; <code>Controller</code>/<code>useController</code>. Never both for one name.</li>
+<li>One validation source per form: a <code>resolver</code> <strong>or</strong> <code>register</code>/<code>rules</code> rules. With a resolver, <code>register</code> rules and <code>useForm({ validate })</code> do not run.</li>
+<li>Render values with <code>useWatch</code>/<code>&lt;Watch&gt;</code>, state with <code>useFormState</code>/<code>&lt;FormState&gt;</code>, in the leaf that shows them. <code>getValues</code>/<code>getErrors</code> are for handlers and effects only.</li>
+<li>React Compiler on: never render from <code>getValues()</code>, <code>getFieldState(name)</code> without a <code>formState</code> argument, <code>useFormContext().watch()</code> or <code>useFormContext().formState</code> (they go stale). Use the hooks in rule 5.</li>
+<li><code>formState</code> is a Proxy: destructure what you render at the top of render, not conditionally or in callbacks.</li>
+<li><code>await</code> the work in <code>onSubmit</code> (keeps <code>isSubmitting</code> true), catch failures, <code>setError('root.server', …)</code>. Re-validate on the server.</li>
+<li>Field arrays: <code>key={field.id}</code>, complete row objects on <code>append</code>/<code>insert</code>/<code>update</code>, no <code>shouldUnregister</code>.</li>
+<li>Names are dot paths (<code>items.0.name</code>), never brackets. Don't name fields <code>ref</code>, <code>_f</code>, <code>root</code>, <code>form</code>, <code>type</code>, <code>types</code> or <code>message</code>.</li>
+<li>Load saved data with <code>values</code>, <code>reset(data)</code> or by rendering the form after the data arrives, not with <code>setValue</code>.</li>
+<li>Effect dependencies list destructured methods (<code>[reset]</code>), never the whole <code>useForm()</code> return.</li>
+<li>Before finishing, run type-check, lint and tests.</li>
+</ol>
+<h2 id="task-file">Task -&gt; file</h2>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Read</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>New form, <code>useForm</code> options, <code>register</code>, built-in rules, modes, error display, accessibility</td>
+<td><a href="forms-and-validation.html">forms-and-validation.md</a></td>
+</tr>
+<tr>
+<td>Zod/Yup/Valibot/Standard Schema resolvers, input vs output types, custom resolver</td>
+<td><a href="schema-validation.html">schema-validation.md</a></td>
+</tr>
+<tr>
+<td>UI-library inputs, <code>Controller</code>, <code>useController</code>, reusable typed inputs, refs and focus</td>
+<td><a href="controlled-inputs.html">controlled-inputs.md</a></td>
+</tr>
+<tr>
+<td>Dynamic rows, <code>useFieldArray</code>, <code>&lt;FieldArray&gt;</code>, nested arrays</td>
+<td><a href="field-arrays.html">field-arrays.md</a></td>
+</tr>
+<tr>
+<td><code>watch</code>/<code>useWatch</code>/<code>subscribe</code>/<code>getValues</code>, <code>formState</code>, <code>FormProvider</code>, re-renders, React Compiler, <code>createFormControl</code></td>
+<td><a href="state-and-performance.html">state-and-performance.md</a></td>
+</tr>
+<tr>
+<td>Loading/editing saved data, submitting, server errors, <code>reset</code>/<code>setValue</code>/<code>setValues</code>, Server Actions, <code>&lt;Form&gt;</code></td>
+<td><a href="loading-and-submitting.html">loading-and-submitting.md</a></td>
+</tr>
+<tr>
+<td>Install, TypeScript/ESLint setup, <code>DevTool</code>, testing</td>
+<td><a href="tooling-and-testing.html">tooling-and-testing.md</a></td>
+</tr>
+<tr>
+<td>Upgrading within 7.x, deprecated packages, v8 beta</td>
+<td><a href="upgrading.html">upgrading.md</a></td>
+</tr>
+</tbody>
+</table>
+</main>
+<footer>Generated from the Markdown sources in react-hook-form/.</footer>
+</body>
+</html>

@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Loading data, submitting, server errors</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="forms-and-validation.html">Forms & Validation</a><a href="schema-validation.html">Schemas</a><a href="controlled-inputs.html">Controlled inputs</a><a href="field-arrays.html">Field arrays</a><a href="state-and-performance.html">State & Performance</a><a href="loading-and-submitting.html" aria-current="page">Load & Submit</a><a href="tooling-and-testing.html">Tooling & Testing</a><a href="upgrading.html">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="loading-data-submitting-server-errors">Loading data, submitting, server errors</h1>
+<p>Read when: editing saved data, filling a form from an API, submitting, mapping server errors, resetting after save, updating values programmatically, or using Server Actions / <code>useActionState</code> / RHF's <code>&lt;Form&gt;</code>.</p>
+<h2 id="loading-saved-data">Loading saved data</h2>
+<table>
+<thead>
+<tr>
+<th>Approach</th>
+<th>Follows later data changes</th>
+<th>Use when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fetch in the parent, render <code>&lt;EditForm key={id} defaultValues={data} /&gt;</code> once loaded</td>
+<td>no</td>
+<td>default choice; the parent owns loading/error UI (or your data library's Suspense)</td>
+</tr>
+<tr>
+<td><code>useForm({ values: data })</code></td>
+<td>yes: every deep change <strong>resets</strong> the form</td>
+<td>data that refetches; add <code>resetOptions: { keepDirtyValues: true }</code> to keep edits</td>
+</tr>
+<tr>
+<td><code>defaultValues: async () =&gt; …</code></td>
+<td>no, runs once on mount</td>
+<td>simple one-off load; <code>formState.isLoading</code> while pending</td>
+</tr>
+<tr>
+<td><code>reset(data)</code> in an effect</td>
+<td>when your effect runs</td>
+<td>full control over timing and kept state</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Never fill a form with <code>setValue</code> calls: the defaults don't change, so <code>isDirty</code> and <code>reset()</code> misbehave.</li>
+<li><code>values</code> doesn't need memoizing (deep compare); don't feed it a new object built from <code>Date.now()</code> etc.</li>
+<li>Async <code>defaultValues</code> that rejects leaves <code>isLoading</code> <code>true</code> forever: catch inside and return fallbacks.</li>
+<li>Give the edit form a <code>key</code> per record so switching records remounts it.</li>
+<li>Keep server-only fields (<code>id</code>, timestamps) out of form values; every key in <code>defaultValues</code> is submitted.</li>
+</ul>
+<h2 id="handlesubmit-onvalid-oninvalid"><code>handleSubmit(onValid, onInvalid?)</code></h2>
+<ul>
+<li>Returns an event handler <code>(e?) =&gt; Promise&lt;Result | undefined&gt;</code>: pass it directly, <code>onSubmit={handleSubmit(fn)}</code>. <code>onSubmit={() =&gt; handleSubmit(fn)}</code> never runs it (the page reloads).</li>
+<li><code>onValid(data, event)</code>: <code>data</code> is the resolver <strong>output</strong> (transformed), minus disabled fields. The returned promise resolves to <code>onValid</code>'s return value [7.84].</li>
+<li><code>onInvalid(errors, event)</code>: analytics, or switch to the wizard step/tab holding the first error.</li>
+<li><code>isSubmitting</code> stays <code>true</code> while <code>onValid</code>'s promise is pending: <code>await</code> your request. It does <strong>not</strong> block a second submit: disable the button with <code>isSubmitting</code>.</li>
+<li>If <code>onValid</code> throws, <code>handleSubmit</code> rethrows, <code>isSubmitSuccessful</code> is <code>false</code>, and nothing reaches <code>errors</code>. Catch and call <code>setError</code>.</li>
+<li>Submit from outside the form: <code>&lt;button type=&quot;submit&quot; form=&quot;form-id&quot;&gt;</code> or <code>onClick={handleSubmit(fn)}</code>. Nested form in a portal: <code>e.stopPropagation()</code> before calling <code>handleSubmit(fn)(e)</code>.</li>
+</ul>
+<h2 id="server-errors">Server errors</h2>
+<table>
+<thead>
+<tr>
+<th>Server says</th>
+<th>Do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>field invalid (<code>email taken</code>)</td>
+<td><code>setError('email', { type: 'server', message }, { shouldFocus: true })</code></td>
+</tr>
+<tr>
+<td>request failed / not tied to a field</td>
+<td><code>setError('root.server', { type: String(status), message })</code></td>
+</tr>
+<tr>
+<td>network failure</td>
+<td><code>setError('root.server', { type: 'network', message: 'Check your connection…' })</code></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Field server errors clear when that field validates again (user edits it). <code>root.*</code> errors clear on the next submit. Neither blocks resubmitting.</li>
+<li>Map only known field names (type-check the keys); show a root error for anything else. Never show raw server messages or stack traces.</li>
+<li>Check <code>response.ok</code>: <code>fetch</code> resolves on 4xx/5xx.</li>
+</ul>
+<h2 id="after-a-successful-save">After a successful save</h2>
+<ul>
+<li>Don't <code>reset</code> inside <code>onValid</code>: <code>handleSubmit</code> updates <code>isSubmitted</code>/<code>isSubmitSuccessful</code>/<code>submitCount</code> after your handler returns, and skips that update if <code>reset</code> ran meanwhile. Reset in an effect on <code>isSubmitSuccessful</code>, or call <code>resetDefaultValues</code> (safe inside <code>onValid</code>).</li>
+<li><code>reset(saved)</code>: values and defaults become <code>saved</code>, clears errors/touched/dirty/submit state.</li>
+<li><code>resetDefaultValues(saved, { keepDirty?, keepIsValid? })</code> [7.77]: moves only the dirty baseline; inputs, errors, touched and submit state stay. Best for autosave, and keeps edits typed while the request was in flight. Pass what the server actually saved.</li>
+</ul>
+<figure class="code"><figcaption>TSX</figcaption><pre class="hl"><code><span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">useForm</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react-hook-form'</span><span class="p">;</span>
+
+<span class="kd">interface</span><span class="w"> </span><span class="nx">Profile</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">name</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="p">;</span><span class="w"> </span><span class="nx">email</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="p">}</span>
+<span class="kr">type</span><span class="w"> </span><span class="nx">SaveResult</span><span class="w"> </span><span class="o">=</span>
+<span class="w">  </span><span class="o">|</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">ok</span><span class="o">:</span><span class="w"> </span><span class="kt">true</span><span class="p">;</span><span class="w"> </span><span class="nx">profile</span><span class="o">:</span><span class="w"> </span><span class="kt">Profile</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="o">|</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">ok</span><span class="o">:</span><span class="w"> </span><span class="kt">false</span><span class="p">;</span><span class="w"> </span><span class="nx">fieldErrors</span><span class="o">:</span><span class="w"> </span><span class="kt">Partial</span><span class="p">&lt;</span><span class="nt">Record</span><span class="err">&lt;</span><span class="na">keyof</span><span class="w"> </span><span class="na">Profile</span><span class="err">,</span><span class="w"> </span><span class="na">string</span><span class="p">&gt;</span><span class="o">&gt;</span><span class="p">;</span><span class="w"> </span><span class="nx">message?</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="p">};</span>
+<span class="kr">declare</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">saveProfile</span><span class="p">(</span><span class="nx">p</span><span class="o">:</span><span class="w"> </span><span class="kt">Profile</span><span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="nb">Promise</span><span class="p">&lt;</span><span class="nt">SaveResult</span><span class="p">&gt;;</span>
+
+<span class="kd">const</span><span class="w"> </span><span class="nx">fieldNames</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s1">'name'</span><span class="p">,</span><span class="w"> </span><span class="s1">'email'</span><span class="p">]</span><span class="w"> </span><span class="kr">as</span><span class="w"> </span><span class="kd">const</span><span class="w"> </span><span class="nx">satisfies</span><span class="w"> </span><span class="k">readonly</span><span class="w"> </span><span class="p">(</span><span class="nx">keyof</span><span class="w"> </span><span class="nx">Profile</span><span class="p">)[];</span>
+
+<span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">EditProfile</span><span class="p">({</span><span class="w"> </span><span class="nx">profile</span><span class="w"> </span><span class="p">}</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">profile</span><span class="o">:</span><span class="w"> </span><span class="kt">Profile</span><span class="w"> </span><span class="p">})</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nx">register</span><span class="p">,</span><span class="w"> </span><span class="nx">handleSubmit</span><span class="p">,</span><span class="w"> </span><span class="nx">reset</span><span class="p">,</span><span class="w"> </span><span class="nx">resetDefaultValues</span><span class="p">,</span><span class="w"> </span><span class="nx">setError</span><span class="p">,</span>
+<span class="w">    </span><span class="nx">formState</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">errors</span><span class="p">,</span><span class="w"> </span><span class="nx">isDirty</span><span class="p">,</span><span class="w"> </span><span class="nx">isSubmitting</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="p">}</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useForm</span><span class="p">&lt;</span><span class="nt">Profile</span><span class="p">&gt;({</span><span class="w"> </span><span class="nx">defaultValues</span><span class="o">:</span><span class="w"> </span><span class="kt">profile</span><span class="w"> </span><span class="p">});</span>
+
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">onSubmit</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">async</span><span class="w"> </span><span class="p">(</span><span class="nx">values</span><span class="o">:</span><span class="w"> </span><span class="kt">Profile</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">try</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="kd">const</span><span class="w"> </span><span class="nx">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">await</span><span class="w"> </span><span class="nx">saveProfile</span><span class="p">(</span><span class="nx">values</span><span class="p">);</span>
+<span class="w">      </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">result</span><span class="p">.</span><span class="nx">ok</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nx">resetDefaultValues</span><span class="p">(</span><span class="nx">result</span><span class="p">.</span><span class="nx">profile</span><span class="p">);</span><span class="w"> </span><span class="c1">// saved data is the new baseline; edits typed meanwhile stay dirty</span>
+<span class="w">        </span><span class="k">return</span><span class="p">;</span>
+<span class="w">      </span><span class="p">}</span>
+<span class="w">      </span><span class="kd">let</span><span class="w"> </span><span class="nx">focused</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">false</span><span class="p">;</span>
+<span class="w">      </span><span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="kd">const</span><span class="w"> </span><span class="nx">name</span><span class="w"> </span><span class="k">of</span><span class="w"> </span><span class="nx">fieldNames</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="kd">const</span><span class="w"> </span><span class="nx">message</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">result</span><span class="p">.</span><span class="nx">fieldErrors</span><span class="p">[</span><span class="nx">name</span><span class="p">];</span>
+<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">message</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">          </span><span class="nx">setError</span><span class="p">(</span><span class="nx">name</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="kr">type</span><span class="o">:</span><span class="w"> </span><span class="s1">'server'</span><span class="p">,</span><span class="w"> </span><span class="nx">message</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">shouldFocus</span><span class="o">:</span><span class="w"> </span><span class="o">!</span><span class="nx">focused</span><span class="w"> </span><span class="p">});</span>
+<span class="w">          </span><span class="nx">focused</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="p">;</span>
+<span class="w">        </span><span class="p">}</span>
+<span class="w">      </span><span class="p">}</span>
+<span class="w">      </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="nx">focused</span><span class="p">)</span><span class="w"> </span><span class="nx">setError</span><span class="p">(</span><span class="s1">'root.server'</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="kr">type</span><span class="o">:</span><span class="w"> </span><span class="s1">'server'</span><span class="p">,</span><span class="w"> </span><span class="nx">message</span><span class="o">:</span><span class="w"> </span><span class="kt">result.message</span><span class="w"> </span><span class="o">??</span><span class="w"> </span><span class="s1">'Could not save.'</span><span class="w"> </span><span class="p">});</span>
+<span class="w">    </span><span class="p">}</span><span class="w"> </span><span class="k">catch</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nx">setError</span><span class="p">(</span><span class="s1">'root.server'</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="kr">type</span><span class="o">:</span><span class="w"> </span><span class="s1">'network'</span><span class="p">,</span><span class="w"> </span><span class="nx">message</span><span class="o">:</span><span class="w"> </span><span class="s1">'Check your connection and try again.'</span><span class="w"> </span><span class="p">});</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">};</span>
+
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="p">&lt;</span><span class="nt">form</span><span class="w"> </span><span class="na">noValidate</span><span class="w"> </span><span class="na">onSubmit</span><span class="o">=</span><span class="p">{</span><span class="nx">handleSubmit</span><span class="p">(</span><span class="nx">onSubmit</span><span class="p">)}&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">input</span><span class="w"> </span><span class="na">aria-label</span><span class="o">=</span><span class="s">"Name"</span><span class="w"> </span><span class="p">{</span><span class="na">...register</span><span class="err">('</span><span class="na">name</span><span class="err">',</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="na">required</span><span class="err">:</span><span class="w"> </span><span class="err">'</span><span class="na">Enter</span><span class="w"> </span><span class="na">your</span><span class="w"> </span><span class="na">name</span><span class="err">'</span><span class="w"> </span><span class="p">}</span><span class="err">)</span><span class="p">}</span><span class="w"> </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">name</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="w"> </span><span class="na">role</span><span class="o">=</span><span class="s">"alert"</span><span class="p">&gt;{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">name</span><span class="p">.</span><span class="nx">message</span><span class="p">}&lt;/</span><span class="nt">p</span><span class="p">&gt;}</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">input</span><span class="w"> </span><span class="na">aria-label</span><span class="o">=</span><span class="s">"Email"</span><span class="w"> </span><span class="na">type</span><span class="o">=</span><span class="s">"email"</span><span class="w"> </span><span class="p">{</span><span class="na">...register</span><span class="err">('</span><span class="na">email</span><span class="err">',</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="na">required</span><span class="err">:</span><span class="w"> </span><span class="err">'</span><span class="na">Enter</span><span class="w"> </span><span class="na">your</span><span class="w"> </span><span class="na">email</span><span class="err">'</span><span class="w"> </span><span class="p">}</span><span class="err">)</span><span class="p">}</span><span class="w"> </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">email</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="w"> </span><span class="na">role</span><span class="o">=</span><span class="s">"alert"</span><span class="p">&gt;{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">email</span><span class="p">.</span><span class="nx">message</span><span class="p">}&lt;/</span><span class="nt">p</span><span class="p">&gt;}</span>
+<span class="w">      </span><span class="p">{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">root</span><span class="o">?</span><span class="p">.</span><span class="nx">server</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="w"> </span><span class="na">role</span><span class="o">=</span><span class="s">"alert"</span><span class="p">&gt;{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">root</span><span class="p">.</span><span class="nx">server</span><span class="p">.</span><span class="nx">message</span><span class="p">}&lt;/</span><span class="nt">p</span><span class="p">&gt;}</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">button</span><span class="w"> </span><span class="na">type</span><span class="o">=</span><span class="s">"submit"</span><span class="w"> </span><span class="na">disabled</span><span class="o">=</span><span class="p">{</span><span class="o">!</span><span class="nx">isDirty</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nx">isSubmitting</span><span class="p">}&gt;</span><span class="nx">Save</span><span class="p">&lt;/</span><span class="nt">button</span><span class="p">&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">button</span><span class="w"> </span><span class="na">type</span><span class="o">=</span><span class="s">"button"</span><span class="w"> </span><span class="na">disabled</span><span class="o">=</span><span class="p">{</span><span class="o">!</span><span class="nx">isDirty</span><span class="p">}</span><span class="w"> </span><span class="na">onClick</span><span class="o">=</span><span class="p">{()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">reset</span><span class="p">();</span><span class="w"> </span><span class="p">}}&gt;</span><span class="nx">Discard</span><span class="p">&lt;/</span><span class="nt">button</span><span class="p">&gt;</span>
+<span class="w">    </span><span class="p">&lt;/</span><span class="nt">form</span><span class="p">&gt;</span>
+<span class="w">  </span><span class="p">);</span>
+<span class="p">}</span></code></pre></figure>
+<ul>
+<li><code>isSubmitSuccessful</code> is <code>isEmptyObject(errors) &amp;&amp; !threw</code>, so a handled server error (<code>setError</code>) correctly leaves it <code>false</code>.</li>
+<li>To also show server-normalized values (trimmed text etc.), call <code>reset(savedProfile)</code> from an effect when <code>isSubmitSuccessful</code> turns <code>true</code>, not inside <code>onSubmit</code>.</li>
+</ul>
+<h2 id="reset-resetfield-setvalue-setvalues"><code>reset</code>, <code>resetField</code>, <code>setValue</code>, <code>setValues</code></h2>
+<ul>
+<li><code>reset(values?, options?)</code>: <code>values</code> may be an object or <code>(current) =&gt; next</code>. Provide the full shape. Without <code>values</code> it returns to the <strong>last</strong> defaults. Keep options: <code>keepErrors</code>, <code>keepDirty</code>, <code>keepDirtyValues</code> (update only untouched fields; subscribe to <code>dirtyFields</code>), <code>keepValues</code>, <code>keepDefaultValues</code>, <code>keepIsSubmitted</code>, <code>keepIsSubmitSuccessful</code>, <code>keepTouched</code>, <code>keepIsValidating</code>, <code>keepIsValid</code>, <code>keepSubmitCount</code>, <code>keepFieldsRef</code> [7.60] (no input remount).</li>
+<li>Don't <code>setFocus</code> right after <code>reset</code>; focus in an effect after the commit.</li>
+<li><code>resetField(name, { keepError, keepDirty, keepTouched, defaultValue })</code>: per-field undo; <code>defaultValue</code> also becomes the new default.</li>
+<li><code>setValue(name, value, { shouldValidate, shouldDirty, shouldTouch, delayError [7.82] })</code>: by default it <strong>only</strong> sets the value (no validation, dirty or touched). For values from a custom widget pass all three <code>should*</code> flags. Target leaves (<code>'address.city'</code>), not parent objects. Value can't be <code>undefined</code>. Not during render.</li>
+<li><code>setValues(valuesOrUpdater, options)</code> [7.74]: many fields, one render. Top-level keys merge <strong>shallowly</strong>: <code>setValues({ address: { city } })</code> drops <code>address.street</code>; use the updater and spread.</li>
+</ul>
+<h2 id="react-19-actions-and-server-actions">React 19 Actions and Server Actions</h2>
+<p>Pick one request owner per form.</p>
+<ul>
+<li><strong>Client validation + Server Action + returned state</strong> (needs JS): <code>handleSubmit</code> validates, then dispatch inside <code>startTransition</code>; map result errors with the <code>errors</code> option (memoized) or <code>setError</code>.</li>
+<li><strong>Progressive enhancement</strong> (works before hydration): RHF's <code>&lt;Form&gt;</code> with <code>progressive: true</code>, or a native <code>&lt;form action&gt;</code> reading <code>FormData</code> on the server.</li>
+<li>The action re-validates (same schema), authenticates and authorizes; it returns expected failures as data instead of throwing.</li>
+</ul>
+<figure class="code"><figcaption>TSX</figcaption><pre class="hl"><code><span class="s1">'use client'</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">zodResolver</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'@hookform/resolvers/zod'</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">startTransition</span><span class="p">,</span><span class="w"> </span><span class="nx">useActionState</span><span class="p">,</span><span class="w"> </span><span class="nx">useMemo</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react'</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">useForm</span><span class="p">,</span><span class="w"> </span><span class="kr">type</span><span class="w"> </span><span class="nx">FieldErrors</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'react-hook-form'</span><span class="p">;</span>
+<span class="k">import</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="kr">as</span><span class="w"> </span><span class="nx">z</span><span class="w"> </span><span class="kr">from</span><span class="w"> </span><span class="s1">'zod'</span><span class="p">;</span>
+
+<span class="k">export</span><span class="w"> </span><span class="kd">const</span><span class="w"> </span><span class="nx">signupSchema</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">z</span><span class="p">.</span><span class="nx">object</span><span class="p">({</span><span class="w"> </span><span class="nx">email</span><span class="o">:</span><span class="w"> </span><span class="kt">z.email</span><span class="p">(</span><span class="s1">'Enter a valid email'</span><span class="p">),</span><span class="w"> </span><span class="nx">name</span><span class="o">:</span><span class="w"> </span><span class="kt">z.string</span><span class="p">().</span><span class="nx">min</span><span class="p">(</span><span class="mf">1</span><span class="p">,</span><span class="w"> </span><span class="s1">'Enter your name'</span><span class="p">)</span><span class="w"> </span><span class="p">});</span>
+<span class="k">export</span><span class="w"> </span><span class="kr">type</span><span class="w"> </span><span class="nx">Signup</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">z</span><span class="p">.</span><span class="nx">infer</span><span class="p">&lt;</span><span class="nt">typeof</span><span class="w"> </span><span class="na">signupSchema</span><span class="p">&gt;;</span>
+<span class="k">export</span><span class="w"> </span><span class="kr">type</span><span class="w"> </span><span class="nx">SignupState</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">status</span><span class="o">:</span><span class="w"> </span><span class="s1">'idle'</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="s1">'success'</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">status</span><span class="o">:</span><span class="w"> </span><span class="s1">'error'</span><span class="p">;</span><span class="w"> </span><span class="nx">fieldErrors</span><span class="o">:</span><span class="w"> </span><span class="kt">Partial</span><span class="p">&lt;</span><span class="nt">Record</span><span class="err">&lt;</span><span class="na">keyof</span><span class="w"> </span><span class="na">Signup</span><span class="err">,</span><span class="w"> </span><span class="na">string</span><span class="p">&gt;</span><span class="o">&gt;</span><span class="p">;</span><span class="w"> </span><span class="nx">message?</span><span class="o">:</span><span class="w"> </span><span class="kt">string</span><span class="w"> </span><span class="p">};</span>
+<span class="kr">declare</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">signupAction</span><span class="p">(</span><span class="nx">prev</span><span class="o">:</span><span class="w"> </span><span class="kt">SignupState</span><span class="p">,</span><span class="w"> </span><span class="nx">input</span><span class="o">:</span><span class="w"> </span><span class="kt">Signup</span><span class="p">)</span><span class="o">:</span><span class="w"> </span><span class="nb">Promise</span><span class="p">&lt;</span><span class="nt">SignupState</span><span class="p">&gt;;</span><span class="w"> </span><span class="c1">// 'use server' file</span>
+
+<span class="k">export</span><span class="w"> </span><span class="kd">function</span><span class="w"> </span><span class="nx">SignupForm</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="p">[</span><span class="nx">state</span><span class="p">,</span><span class="w"> </span><span class="nx">dispatch</span><span class="p">,</span><span class="w"> </span><span class="nx">isPending</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useActionState</span><span class="p">(</span><span class="nx">signupAction</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">status</span><span class="o">:</span><span class="w"> </span><span class="s1">'idle'</span><span class="w"> </span><span class="p">});</span>
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="nx">serverErrors</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useMemo</span><span class="p">&lt;</span><span class="nt">FieldErrors</span><span class="err">&lt;</span><span class="na">Signup</span><span class="p">&gt;</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="kc">undefined</span><span class="o">&gt;</span><span class="p">(()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="nx">state</span><span class="p">.</span><span class="nx">status</span><span class="w"> </span><span class="o">!==</span><span class="w"> </span><span class="s1">'error'</span><span class="p">)</span><span class="w"> </span><span class="k">return</span><span class="w"> </span><span class="kc">undefined</span><span class="p">;</span>
+<span class="w">    </span><span class="kd">const</span><span class="w"> </span><span class="nx">out</span><span class="o">:</span><span class="w"> </span><span class="kt">FieldErrors</span><span class="p">&lt;</span><span class="nt">Signup</span><span class="p">&gt;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{};</span>
+<span class="w">    </span><span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="kd">const</span><span class="w"> </span><span class="p">[</span><span class="nx">name</span><span class="p">,</span><span class="w"> </span><span class="nx">message</span><span class="p">]</span><span class="w"> </span><span class="k">of</span><span class="w"> </span><span class="nb">Object</span><span class="p">.</span><span class="nx">entries</span><span class="p">(</span><span class="nx">state</span><span class="p">.</span><span class="nx">fieldErrors</span><span class="p">))</span><span class="w"> </span><span class="nx">out</span><span class="p">[</span><span class="nx">name</span><span class="w"> </span><span class="kr">as</span><span class="w"> </span><span class="nx">keyof</span><span class="w"> </span><span class="nx">Signup</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="kr">type</span><span class="o">:</span><span class="w"> </span><span class="s1">'server'</span><span class="p">,</span><span class="w"> </span><span class="nx">message</span><span class="w"> </span><span class="p">};</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="nx">out</span><span class="p">;</span>
+<span class="w">  </span><span class="p">},</span><span class="w"> </span><span class="p">[</span><span class="nx">state</span><span class="p">]);</span>
+
+<span class="w">  </span><span class="kd">const</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">register</span><span class="p">,</span><span class="w"> </span><span class="nx">handleSubmit</span><span class="p">,</span><span class="w"> </span><span class="nx">formState</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">errors</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">useForm</span><span class="p">({</span>
+<span class="w">    </span><span class="nx">resolver</span><span class="o">:</span><span class="w"> </span><span class="kt">zodResolver</span><span class="p">(</span><span class="nx">signupSchema</span><span class="p">),</span>
+<span class="w">    </span><span class="nx">defaultValues</span><span class="o">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">email</span><span class="o">:</span><span class="w"> </span><span class="s1">''</span><span class="p">,</span><span class="w"> </span><span class="nx">name</span><span class="o">:</span><span class="w"> </span><span class="s1">''</span><span class="w"> </span><span class="p">},</span>
+<span class="w">    </span><span class="nx">errors</span><span class="o">:</span><span class="w"> </span><span class="kt">serverErrors</span><span class="p">,</span>
+<span class="w">  </span><span class="p">});</span>
+
+<span class="w">  </span><span class="k">return</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="p">&lt;</span><span class="nt">form</span><span class="w"> </span><span class="na">noValidate</span><span class="w"> </span><span class="na">onSubmit</span><span class="o">=</span><span class="p">{</span><span class="nx">handleSubmit</span><span class="p">((</span><span class="nx">values</span><span class="p">)</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">startTransition</span><span class="p">(()</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nx">dispatch</span><span class="p">(</span><span class="nx">values</span><span class="p">);</span><span class="w"> </span><span class="p">});</span><span class="w"> </span><span class="p">})}&gt;</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">input</span><span class="w"> </span><span class="na">aria-label</span><span class="o">=</span><span class="s">"Email"</span><span class="w"> </span><span class="na">type</span><span class="o">=</span><span class="s">"email"</span><span class="w"> </span><span class="p">{</span><span class="na">...register</span><span class="err">('</span><span class="na">email</span><span class="err">')</span><span class="p">}</span><span class="w"> </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">email</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="w"> </span><span class="na">role</span><span class="o">=</span><span class="s">"alert"</span><span class="p">&gt;{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">email</span><span class="p">.</span><span class="nx">message</span><span class="p">}&lt;/</span><span class="nt">p</span><span class="p">&gt;}</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">input</span><span class="w"> </span><span class="na">aria-label</span><span class="o">=</span><span class="s">"Name"</span><span class="w"> </span><span class="p">{</span><span class="na">...register</span><span class="err">('</span><span class="na">name</span><span class="err">')</span><span class="p">}</span><span class="w"> </span><span class="p">/&gt;</span>
+<span class="w">      </span><span class="p">{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">name</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="w"> </span><span class="na">role</span><span class="o">=</span><span class="s">"alert"</span><span class="p">&gt;{</span><span class="nx">errors</span><span class="p">.</span><span class="nx">name</span><span class="p">.</span><span class="nx">message</span><span class="p">}&lt;/</span><span class="nt">p</span><span class="p">&gt;}</span>
+<span class="w">      </span><span class="p">{</span><span class="nx">state</span><span class="p">.</span><span class="nx">status</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'error'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nx">state</span><span class="p">.</span><span class="nx">message</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="w"> </span><span class="na">role</span><span class="o">=</span><span class="s">"alert"</span><span class="p">&gt;{</span><span class="nx">state</span><span class="p">.</span><span class="nx">message</span><span class="p">}&lt;/</span><span class="nt">p</span><span class="p">&gt;}</span>
+<span class="w">      </span><span class="p">{</span><span class="nx">state</span><span class="p">.</span><span class="nx">status</span><span class="w"> </span><span class="o">===</span><span class="w"> </span><span class="s1">'success'</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="p">&lt;</span><span class="nt">p</span><span class="w"> </span><span class="na">role</span><span class="o">=</span><span class="s">"status"</span><span class="p">&gt;</span><span class="nx">Account</span><span class="w"> </span><span class="nx">created</span><span class="p">.&lt;/</span><span class="nt">p</span><span class="p">&gt;}</span>
+<span class="w">      </span><span class="p">&lt;</span><span class="nt">button</span><span class="w"> </span><span class="na">type</span><span class="o">=</span><span class="s">"submit"</span><span class="w"> </span><span class="na">disabled</span><span class="o">=</span><span class="p">{</span><span class="nx">isPending</span><span class="p">}&gt;</span><span class="nx">Sign</span><span class="w"> </span><span class="nx">up</span><span class="p">&lt;/</span><span class="nt">button</span><span class="p">&gt;</span>
+<span class="w">    </span><span class="p">&lt;/</span><span class="nt">form</span><span class="p">&gt;</span>
+<span class="w">  </span><span class="p">);</span>
+<span class="p">}</span></code></pre></figure>
+<ul>
+<li><code>isSubmitting</code> is <code>false</code> here as soon as <code>dispatch</code> is called; use <code>isPending</code> from <code>useActionState</code>.</li>
+<li>The action receives the plain validated object, not <code>FormData</code>.</li>
+</ul>
+<h2 id="rhf-form-component-7-44-beta">RHF <code>&lt;Form&gt;</code> component [7.44, BETA]</h2>
+<p><code>&lt;Form control={control} action={urlOrFn} method encType headers validateStatus onSubmit onSuccess onError render&gt;</code> renders a native <code>&lt;form&gt;</code>, validates like <code>handleSubmit</code>, then:</p>
+<ol>
+<li><code>onSubmit({ data, event, method, formData, formDataJson })</code> (awaited);</li>
+<li>URL <code>action</code>: <code>fetch(action, { method, headers, body })</code> (<code>post</code> default; <code>put</code>, <code>delete</code>; no <code>GET</code>), <code>validateStatus</code> (default 2xx) -&gt; <code>onSuccess({ response })</code> or <code>onError({ response })</code>. Function <code>action</code> [7.84] is called with <code>FormData</code>; a throw calls <code>onError({ error })</code>;</li>
+<li>failures set <code>errors.root.server</code> (<code>type</code> is the status string, <code>''</code> for a throw) and <code>isSubmitSuccessful = false</code>; <code>isSubmitting</code> covers the whole flow.</li>
+</ol>
+<ul>
+<li>Body: default <code>FormData</code> (nested keys as <code>a.b</code>, <code>items.0.x</code>); <code>encType=&quot;application/json&quot;</code> sends <code>formDataJson</code>; also <code>application/x-www-form-urlencoded</code>, <code>text/plain</code>. For files leave <code>encType</code>/<code>Content-Type</code> unset.</li>
+<li><code>action</code> <strong>and</strong> a request in <code>onSubmit</code> sends two requests. Validation failures never call <code>onError</code>.</li>
+<li><code>noValidate</code> is added only after mount, so with <code>progressive: true</code> the browser validates before hydration.</li>
+<li>Not the same as shadcn/ui's <code>Form</code> (a <code>FormProvider</code> wrapper).</li>
+</ul>
+<h2 id="sources">Sources</h2>
+<ul>
+<li><a class="ext" href="https://react-hook-form.com/docs/useform/handlesubmit">https://react-hook-form.com/docs/useform/handlesubmit</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/useform/reset">https://react-hook-form.com/docs/useform/reset</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/useform/resetdefaultvalues">https://react-hook-form.com/docs/useform/resetdefaultvalues</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/useform/setvalue">https://react-hook-form.com/docs/useform/setvalue</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/useform/setvalues">https://react-hook-form.com/docs/useform/setvalues</a></li>
+<li><a class="ext" href="https://react-hook-form.com/docs/useform/form">https://react-hook-form.com/docs/useform/form</a></li>
+<li><a class="ext" href="https://react-hook-form.com/advanced-usage/editing-saved-data">https://react-hook-form.com/advanced-usage/editing-saved-data</a></li>
+<li><a class="ext" href="https://react-hook-form.com/advanced-usage/server-errors">https://react-hook-form.com/advanced-usage/server-errors</a></li>
+<li><a class="ext" href="https://react-hook-form.com/advanced-usage/server-actions">https://react-hook-form.com/advanced-usage/server-actions</a></li>
+<li><a class="ext" href="https://react-hook-form.com/integrations/react-19">https://react-hook-form.com/integrations/react-19</a></li>
+<li><a class="ext" href="https://react-hook-form.com/integrations/nextjs">https://react-hook-form.com/integrations/nextjs</a></li>
+<li><a class="ext" href="https://react.dev/reference/react/useActionState">https://react.dev/reference/react/useActionState</a></li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in react-hook-form/.</footer>
+</body>
+</html>
