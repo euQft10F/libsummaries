@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building a table: data, structure, selection</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="building-tables.html" aria-current="page">Building</a><a href="formatting-values.html">Formatting</a><a href="styling.html">Styling</a><a href="html-output.html">HTML output</a><a href="interactive-tables.html">Interactive</a><a href="exporting-and-testing.html">Export & Test</a><a href="upgrading.html">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="building-a-table-data-structure-selection">Building a table: data, structure, selection</h1>
+<p>Read when: creating a new table; adding a header, stub, row groups, spanners, labels, footnotes, source notes or summary rows; selecting columns or rows for any method.</p>
+<h2 id="rules">Rules</h2>
+<ul>
+<li><code>GT(data, rowname_col=None, groupname_col=None, auto_align=True, id=None, locale=None)</code>. <code>data</code> is a Polars <code>DataFrame</code>, pandas <code>DataFrame</code> or PyArrow <code>Table</code>. Shape and filter the data <strong>before</strong> <code>GT()</code>: GT formats and lays out, it doesn't compute (except summary rows).</li>
+<li>Each method returns a new <code>GT</code>. Order mostly doesn't matter, except: later <code>fmt_*()</code> calls on the same cells win; <code>sub_*()</code> applies after formatting; <code>opt_*</code>/<code>tab_options</code> calls merge.</li>
+<li>Column names in <code>cols_label(...)</code> etc. are the <strong>data</strong> names, not the labels.</li>
+<li>Don't hand-build HTML strings for headers, footnotes or labels. Use the method, with <code>md()</code> or <code>html()</code> when you need markup.</li>
+<li>Bundled datasets: <code>from great_tables import data</code> then <code>data.pl.gtcars</code> (Polars) or <code>data.pd.gtcars</code> (pandas); <code>data.load_dataset(...)</code> [1.0]. <code>islands</code> and <code>airquality</code> are deprecated [1.1].</li>
+</ul>
+<h2 id="parts-of-a-table-top-to-bottom">Parts of a table (top to bottom)</h2>
+<table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Method</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Header: title, subtitle</td>
+<td><code>tab_header(title, subtitle=None, preheader=None)</code></td>
+</tr>
+<tr>
+<td>Stubhead (label above the stub)</td>
+<td><code>tab_stubhead(label)</code></td>
+</tr>
+<tr>
+<td>Spanners (labels over several columns)</td>
+<td><code>tab_spanner(label, columns=None, spanners=None, level=None, id=None, gather=True, replace=False)</code>, <code>tab_spanner_delim(delim=&quot;.&quot;)</code></td>
+</tr>
+<tr>
+<td>Column labels</td>
+<td><code>cols_label(cases=None, **kwargs)</code>, <code>cols_label_with(columns, fn)</code>, <code>cols_label_rotate()</code></td>
+</tr>
+<tr>
+<td>Stub (row labels) and row groups</td>
+<td><code>GT(rowname_col=…, groupname_col=…)</code> or <code>tab_stub(…)</code>; <code>row_group_order(groups)</code>, <code>tab_stub_indent(rows, indent)</code></td>
+</tr>
+<tr>
+<td>Body</td>
+<td>the data, via <code>fmt_*</code>, <code>sub_*</code>, <code>cols_*</code></td>
+</tr>
+<tr>
+<td>Summary rows</td>
+<td><code>summary_rows(fns=…, fmt=…, columns=…, groups=…, side=&quot;bottom&quot;)</code>, <code>grand_summary_rows(…)</code></td>
+</tr>
+<tr>
+<td>Footer: footnotes, then source notes [1.2 order]</td>
+<td><code>tab_footnote(footnote, locations=None, placement=&quot;auto&quot;)</code>, <code>tab_source_note(note)</code></td>
+</tr>
+</tbody>
+</table>
+<p>Remove parts with <code>rm_header()</code>, <code>rm_stubhead()</code>, <code>rm_spanners()</code>, <code>rm_footnotes()</code>, <code>rm_source_notes()</code>.</p>
+<h2 id="a-complete-report-table">A complete report table</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">polars.selectors</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">cs</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span><span class="p">,</span> <span class="n">loc</span><span class="p">,</span> <span class="n">md</span><span class="p">,</span> <span class="n">vals</span>
+
+<span class="n">sales</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">(</span>
+    <span class="p">{</span>
+        <span class="s2">"region"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"North"</span><span class="p">,</span> <span class="s2">"North"</span><span class="p">,</span> <span class="s2">"South"</span><span class="p">,</span> <span class="s2">"South"</span><span class="p">],</span>
+        <span class="s2">"store"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"Leeds"</span><span class="p">,</span> <span class="s2">"York"</span><span class="p">,</span> <span class="s2">"Bath"</span><span class="p">,</span> <span class="s2">"Exeter"</span><span class="p">],</span>
+        <span class="s2">"rev_q1"</span><span class="p">:</span> <span class="p">[</span><span class="mf">120_500.0</span><span class="p">,</span> <span class="mf">98_250.0</span><span class="p">,</span> <span class="mf">143_900.0</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span>
+        <span class="s2">"rev_q2"</span><span class="p">:</span> <span class="p">[</span><span class="mf">131_000.0</span><span class="p">,</span> <span class="mf">101_400.0</span><span class="p">,</span> <span class="mf">139_250.0</span><span class="p">,</span> <span class="mf">88_100.0</span><span class="p">],</span>
+        <span class="s2">"growth"</span><span class="p">:</span> <span class="p">[</span><span class="mf">0.087</span><span class="p">,</span> <span class="mf">0.032</span><span class="p">,</span> <span class="o">-</span><span class="mf">0.032</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span>
+    <span class="p">}</span>
+<span class="p">)</span>
+
+<span class="n">table</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">GT</span><span class="p">(</span><span class="n">sales</span><span class="p">,</span> <span class="n">rowname_col</span><span class="o">=</span><span class="s2">"store"</span><span class="p">,</span> <span class="n">groupname_col</span><span class="o">=</span><span class="s2">"region"</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"sales-h1"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">tab_header</span><span class="p">(</span><span class="n">title</span><span class="o">=</span><span class="s2">"Revenue by store"</span><span class="p">,</span> <span class="n">subtitle</span><span class="o">=</span><span class="n">md</span><span class="p">(</span><span class="s2">"First half, **2026**"</span><span class="p">))</span>
+    <span class="o">.</span><span class="n">tab_stubhead</span><span class="p">(</span><span class="n">label</span><span class="o">=</span><span class="s2">"Store"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">tab_spanner</span><span class="p">(</span><span class="n">label</span><span class="o">=</span><span class="s2">"Revenue (GBP)"</span><span class="p">,</span> <span class="n">columns</span><span class="o">=</span><span class="n">cs</span><span class="o">.</span><span class="n">starts_with</span><span class="p">(</span><span class="s2">"rev_"</span><span class="p">))</span>
+    <span class="o">.</span><span class="n">cols_label</span><span class="p">(</span><span class="n">rev_q1</span><span class="o">=</span><span class="s2">"Q1"</span><span class="p">,</span> <span class="n">rev_q2</span><span class="o">=</span><span class="s2">"Q2"</span><span class="p">,</span> <span class="n">growth</span><span class="o">=</span><span class="s2">"Q1→Q2"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_currency</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="n">cs</span><span class="o">.</span><span class="n">starts_with</span><span class="p">(</span><span class="s2">"rev_"</span><span class="p">),</span> <span class="n">currency</span><span class="o">=</span><span class="s2">"GBP"</span><span class="p">,</span> <span class="n">decimals</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_percent</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"growth"</span><span class="p">,</span> <span class="n">decimals</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">force_sign</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">sub_missing</span><span class="p">(</span><span class="n">missing_text</span><span class="o">=</span><span class="s2">"–"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">summary_rows</span><span class="p">(</span>
+        <span class="n">fns</span><span class="o">=</span><span class="p">{</span><span class="s2">"Total"</span><span class="p">:</span> <span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"rev_q1"</span><span class="p">,</span> <span class="s2">"rev_q2"</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()},</span>
+        <span class="n">fmt</span><span class="o">=</span><span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">vals</span><span class="o">.</span><span class="n">fmt_currency</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">currency</span><span class="o">=</span><span class="s2">"GBP"</span><span class="p">,</span> <span class="n">decimals</span><span class="o">=</span><span class="mi">0</span><span class="p">),</span>
+        <span class="n">missing_text</span><span class="o">=</span><span class="s2">""</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="o">.</span><span class="n">tab_footnote</span><span class="p">(</span><span class="s2">"Exeter opened in April."</span><span class="p">,</span> <span class="n">locations</span><span class="o">=</span><span class="n">loc</span><span class="o">.</span><span class="n">stub</span><span class="p">(</span><span class="n">rows</span><span class="o">=</span><span class="p">[</span><span class="s2">"Exeter"</span><span class="p">]))</span>
+    <span class="o">.</span><span class="n">tab_source_note</span><span class="p">(</span><span class="s2">"Source: finance ledger, 2026-07-01."</span><span class="p">)</span>
+<span class="p">)</span>
+<span class="n">html</span> <span class="o">=</span> <span class="n">table</span><span class="o">.</span><span class="n">as_raw_html</span><span class="p">()</span></code></pre></figure>
+<ul>
+<li><code>summary_rows</code> needs row groups (<code>groupname_col=</code>), else <code>ValueError</code>; <code>grand_summary_rows</code> works without. Both compute from the <strong>raw</strong> data: <code>fns</code> maps a row label to a Polars expression, or for pandas a callable <code>lambda df: …</code> per group. <code>fmt</code> takes a <code>vals.fmt_*</code> function (or a lambda calling one); without it the raw numbers show.</li>
+<li>Summary cells for columns not covered by <code>fns</code> show <code>missing_text</code> (default <code>&quot;---&quot;</code>). <code>columns=</code> raises <code>NotImplementedError</code> in 1.2.0: limit columns through the expressions in <code>fns</code>.</li>
+<li><code>grand_summary_rows</code> summarises all rows, below everything.</li>
+</ul>
+<h2 id="labels-and-text">Labels and text</h2>
+<ul>
+<li><code>cols_label(rev_q1=&quot;Q1&quot;)</code> or <code>cols_label(cases={&quot;rev q1&quot;: &quot;Q1&quot;})</code> for names that aren't identifiers.</li>
+<li>Plain strings are escaped. <code>md(&quot;**bold**&quot;)</code> renders Markdown, <code>html(&quot;&lt;abbr title='…'&gt;GBP&lt;/abbr&gt;&quot;)</code> raw HTML (trusted).</li>
+<li>Units notation in labels: <code>&quot;Density ({{people km^-2}})&quot;</code> renders a superscript −2; <code>{{…}}</code> is parsed in <code>cols_label</code>, <code>tab_spanner</code> and <code>fmt_units</code>.</li>
+<li><code>cols_label_with(fn=str.title)</code> relabels many columns with a function.</li>
+</ul>
+<h2 id="stub-and-groups">Stub and groups</h2>
+<ul>
+<li><code>rowname_col=&quot;store&quot;</code> moves that column into the stub (rendered <code>&lt;th scope=&quot;row&quot;&gt;</code>). A list of columns gives a hierarchical stub [1.1]; repeated outer values merge (<code>scope=&quot;rowgroup&quot;</code>).</li>
+<li><code>groupname_col=&quot;region&quot;</code> makes group heading rows in data order; reorder with <code>row_group_order([&quot;South&quot;, &quot;North&quot;])</code>. <code>tab_options(row_group_as_column=True)</code> puts the group label in a column.</li>
+<li><code>tab_stub_indent(rows=[…], indent=2)</code> indents row labels (an integer level, or <code>&quot;increase&quot;</code>/<code>&quot;decrease&quot;</code>).</li>
+<li>Rows with a missing group value form a group with an empty heading: fill them first (<code>pl.col(&quot;region&quot;).fill_null(&quot;Other&quot;)</code>).</li>
+</ul>
+<h2 id="columns">Columns</h2>
+<p><code>cols_hide(columns)</code>, <code>cols_unhide</code>, <code>cols_move(columns, after=&quot;x&quot;)</code>, <code>cols_move_to_start</code>, <code>cols_move_to_end</code>, <code>cols_reorder</code>, <code>cols_align(align=&quot;left&quot;|&quot;center&quot;|&quot;right&quot;, columns)</code>, <code>cols_align_decimal(columns)</code> [1.1], <code>cols_width(cases={&quot;col&quot;: &quot;120px&quot;})</code> (px or %), <code>cols_merge(columns, pattern=&quot;{1} ({2})&quot;)</code>, <code>cols_merge_range(col_begin, col_end)</code>, <code>cols_merge_uncert</code>, <code>cols_merge_n_pct</code>. Hidden columns stay usable in <code>rows=</code> expressions and <code>from_column()</code>.</p>
+<p><code>auto_align=True</code> right-aligns numbers and dates, left-aligns text. An unknown column name raises (<code>The table has no column named 'x'</code>).</p>
+<h2 id="column-selection-columns">Column selection (<code>columns=</code>)</h2>
+<table>
+<thead>
+<tr>
+<th>Form</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>name or list of names</td>
+<td><code>&quot;growth&quot;</code>, <code>[&quot;rev_q1&quot;, &quot;rev_q2&quot;]</code></td>
+</tr>
+<tr>
+<td>Polars selectors (Polars data)</td>
+<td><code>cs.numeric()</code>, <code>cs.starts_with(&quot;rev_&quot;)</code>, <code>cs.by_dtype(pl.Date)</code></td>
+</tr>
+<tr>
+<td>index or list of indexes</td>
+<td><code>0</code>, <code>[1, 2]</code></td>
+</tr>
+<tr>
+<td>callable on the name</td>
+<td><code>lambda name: name.startswith(&quot;rev_&quot;)</code> [1.2 for Polars]</td>
+</tr>
+<tr>
+<td><code>None</code></td>
+<td>all columns (for most methods)</td>
+</tr>
+</tbody>
+</table>
+<p>Stub and group columns are excluded from selections [1.1]; target the stub with <code>loc.stub()</code>.</p>
+<h2 id="row-selection-rows">Row selection (<code>rows=</code>)</h2>
+<table>
+<thead>
+<tr>
+<th>Form</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Polars expression</td>
+<td><code>rows=pl.col(&quot;growth&quot;) &lt; 0</code></td>
+</tr>
+<tr>
+<td>pandas callable</td>
+<td><code>rows=lambda df: df[&quot;growth&quot;] &lt; 0</code></td>
+</tr>
+<tr>
+<td>row indexes</td>
+<td><code>rows=[0, 2]</code></td>
+</tr>
+<tr>
+<td>stub row names</td>
+<td><code>rows=[&quot;Leeds&quot;, &quot;York&quot;]</code> (needs <code>rowname_col</code>)</td>
+</tr>
+<tr>
+<td><code>None</code></td>
+<td>all rows</td>
+</tr>
+</tbody>
+</table>
+<p>Missing values in a mask count as not selected [1.2].</p>
+<h2 id="locations-loc-for-tab-style-tab-footnote-text-transform">Locations (<code>loc.*</code>) for <code>tab_style</code>, <code>tab_footnote</code>, <code>text_transform</code></h2>
+<p><code>loc.header()</code>, <code>loc.title()</code>, <code>loc.subtitle()</code>, <code>loc.stubhead()</code>, <code>loc.column_header()</code>, <code>loc.column_labels(columns)</code>, <code>loc.spanner_labels(ids)</code>, <code>loc.row_groups(rows)</code>, <code>loc.stub(rows)</code>, <code>loc.body(columns, rows, mask=None)</code>, <code>loc.summary(groups, columns, rows)</code>, <code>loc.summary_stub(…)</code>, <code>loc.grand_summary(…)</code>, <code>loc.grand_summary_stub(…)</code>, <code>loc.footer()</code>, <code>loc.footnotes()</code>, <code>loc.source_notes()</code>. <code>loc.body(mask=pl.col(...) &gt; 0)</code> (Polars only) selects cells across columns at once.</p>
+<h2 id="reusable-building-blocks">Reusable building blocks</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">house_style</span><span class="p">(</span><span class="n">gt</span><span class="p">:</span> <span class="n">GT</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">GT</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">gt</span><span class="o">.</span><span class="n">opt_table_font</span><span class="p">(</span><span class="n">stack</span><span class="o">=</span><span class="s2">"system-ui"</span><span class="p">)</span><span class="o">.</span><span class="n">opt_row_striping</span><span class="p">()</span><span class="o">.</span><span class="n">tab_options</span><span class="p">(</span><span class="n">table_font_size</span><span class="o">=</span><span class="s2">"14px"</span><span class="p">)</span>
+
+
+<span class="n">table</span> <span class="o">=</span> <span class="n">GT</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"a"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">]}),</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"a"</span><span class="p">)</span><span class="o">.</span><span class="n">pipe</span><span class="p">(</span><span class="n">house_style</span><span class="p">)</span></code></pre></figure>
+<h2 id="sources">Sources</h2>
+<ul>
+<li><a class="ext" href="https://posit-dev.github.io/great-tables/reference/">https://posit-dev.github.io/great-tables/reference/</a> (GT, tab_header, tab_spanner, summary_rows, loc)</li>
+<li>User Guide &quot;Header, Footer and Stub&quot;, &quot;Column Labels&quot;, &quot;Summary Rows&quot;, &quot;Column Selection&quot;, &quot;Row Selection&quot;, &quot;Location Selection&quot; (repo tag <code>v1.2.0</code>)</li>
+<li>Release PR titles v0.24.0..v1.2.0 (hierarchical stub, footer order, selection changes)</li>
+<li>Local check: great_tables 1.2.0 with Polars 2.2.0 and pandas 3.1.2</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in great-tables/.</footer>
+</body>
+</html>

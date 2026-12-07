@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open questions</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="building-tables.html">Building</a><a href="formatting-values.html">Formatting</a><a href="styling.html">Styling</a><a href="html-output.html">HTML output</a><a href="interactive-tables.html">Interactive</a><a href="exporting-and-testing.html">Export & Test</a><a href="upgrading.html">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="open-questions">Open questions</h1>
+<p>Not linked from the index. Items where sources disagree, behaviour looks unintended, features are experimental, behaviour was not verified locally, or the project owner should decide.</p>
+<h2 id="behaviour-in-1-2-0-that-looks-unintended-fixed-or-changing-on-main-unreleased">Behaviour in 1.2.0 that looks unintended (fixed or changing on <code>main</code>, unreleased)</h2>
+<ul>
+<li><strong><code>fmt_url()</code>/<code>fmt_email()</code> don't escape.</strong> A value containing <code>&quot;</code> breaks out of <code>href</code> (attribute injection) and <code>javascript:</code> URLs are linked. PR #1257 (merged 2026-12-05) escapes them; until a release ships it, validate URLs before formatting (<a href="formatting-values.html">formatting-values.md</a>).</li>
+<li><strong>Numeric formatters on string columns raise <code>TypeError</code></strong> (<code>'&lt;' not supported between 'str' and 'int'</code>). PR #1255 (&quot;skip incompatible values&quot;) changes this after 1.2.0.</li>
+<li><strong>Missing values print <code>None</code>/<code>NaN</code> in formatted columns</strong> unless <code>sub_missing()</code> is called. R gt behaves similarly (prints <code>NA</code>); this guide treats <code>sub_missing()</code> as mandatory.</li>
+<li><strong><code>text_transform()</code> and <code>text_case_*()</code> receive escaped text</strong> for unformatted cells (e.g. <code>&amp;lt;b&amp;gt;</code>), so <code>str.upper</code> produces <code>&amp;LT;B&amp;GT;</code>, which browsers don't decode. Format the column first (e.g. <code>fmt_passthrough()</code>), or transform the data before <code>GT()</code>.</li>
+<li><strong><code>summary_rows(columns=…)</code></strong> is in the signature but raises <code>NotImplementedError</code>.</li>
+</ul>
+<h2 id="sources-disagree">Sources disagree</h2>
+<ul>
+<li><strong>&quot;Same object is returned&quot;.</strong> Many docstrings say methods return &quot;the same object that the method is called on&quot;; in practice each call returns a new <code>GT</code> and leaves the original unchanged (checked locally). This guide follows the observed behaviour: always use the return value.</li>
+<li><strong>Dark mode.</strong> The docs on <code>main</code> have a &quot;Dark Mode and Web Pages&quot; chapter; 1.2.0 has no such feature or chapter. <a href="html-output.html">html-output.md</a> gives a CSS workaround.</li>
+<li><strong>Timezone-aware datetimes.</strong> A Polars <code>datetime</code> with a fixed <code>+05:00</code> offset printed in UTC through <code>fmt_datetime()</code>. Whether that is Polars normalising or GT's choice was not traced; convert to the display zone before <code>GT()</code>.</li>
+</ul>
+<h2 id="experimental-or-new">Experimental or new</h2>
+<ul>
+<li><code>GTI</code> and the <code>&lt;gt-table&gt;</code> engine are new in 1.2.0 (both for <code>GTI</code> and <code>opt_interactive()</code>); expect UI and spec changes in 1.3+. Query-language details (regex subset, <code>top</code>/<code>bottom</code>) are from docstrings, partly verified.</li>
+<li><code>as_latex()</code> is labelled experimental; <code>as_gridwell()</code> and gridwell SVG output are experimental.</li>
+<li>App adapters (<code>great_tables.marimo</code>, <code>.streamlit</code>, <code>.panel</code>, <code>.solara</code>, Shiny <code>update_gti</code>) were read from docs and source only.</li>
+</ul>
+<h2 id="verified-locally-great-tables-1-2-0-python-3-13-polars-2-2-0-pandas-3-1-2-pyarrow-26-0-1">Verified locally (great_tables 1.2.0, Python 3.13, Polars 2.2.0, pandas 3.1.2, PyArrow 26.0.1)</h2>
+<ul>
+<li>Every <code>python</code> block in this guide runs; the pytest example passes (3 tests).</li>
+<li>Random id per render without <code>id=</code>; prefixed header ids with it; reproducible output with a fixed id.</li>
+<li>Escaping: unformatted cells, plain labels, titles, source notes, footnotes, <code>sub_*</code> replacement text are escaped; <code>fmt()</code>, <code>fmt_passthrough(escape=False)</code>, <code>fmt_markdown()</code>, <code>md()</code>, <code>html()</code> are not.</li>
+<li><code>make_page=True</code> head contents; <code>inline_css=True</code> needs <code>css-inline</code> and drops Google Font <code>@import</code>; <code>all_important=True</code>; static output has no <code>&lt;script&gt;</code>; CSS rules all scoped to <code>#id</code>.</li>
+<li>Jinja2 autoescape renders a <code>GT</code> via <code>__html__</code> and escapes cell text; the Flask example returns the table through Flask's test client.</li>
+<li>Interactive: runtime ~260 KB per table; <code>runtime=&quot;none&quot;</code> drops it; two <code>GTI</code> tables with <code>runtime_tags(url=…)</code> and <code>write_runtime()</code> render in Chromium with no console errors; <code>inline_css</code> warning; <code>GTI.gtsave()</code> raises <code>TypeError</code>; <code>i_view</code> filter on a column without a filter raises <code>ValueError</code>.</li>
+<li><code>gtsave()</code> PNG and PDF with Chromium on <code>PATH</code>; gridwell 0.1.0 SVG and XLSX.</li>
+<li>The dark-mode <code>opt_css</code> media query applies under <code>prefers-color-scheme: dark</code>.</li>
+</ul>
+<h2 id="not-verified">Not verified</h2>
+<ul>
+<li>Email rendering in real clients (Gmail, Outlook) of <code>inline_css=True</code> output.</li>
+<li>Content Security Policy behaviour in a browser with a strict policy and <code>nonce=</code>.</li>
+<li>Django and FastHTML examples (read from docs and <code>web.py</code> only).</li>
+<li>Jupyter widget (<code>i_as_widget()</code>), Shiny, Streamlit, marimo, Panel and Solara integrations.</li>
+<li><code>i_scale()</code> with LazyFrame, DuckDB and Ibis sources.</li>
+<li><code>.docx</code>/<code>.pptx</code>/<code>.rtf</code>/<code>.typ</code> output content; JPEG/WebP via <code>gtsave()</code>.</li>
+<li>LaTeX output compiled to PDF.</li>
+</ul>
+<h2 id="decisions-for-the-project-owner">Decisions for the project owner</h2>
+<ul>
+<li><strong>Trusted HTML policy.</strong> Decide which columns may contain HTML/Markdown; ban <code>fmt_passthrough(escape=False)</code>, <code>fmt_markdown()</code> and <code>md()</code> on user-supplied data in review.</li>
+<li><strong>Interactive runtime delivery.</strong> Inline (simple, ~260 KB per page) vs <code>write_runtime()</code> + <code>runtime_tags(url=…)</code> (cacheable, CSP-friendly, needs a deploy step re-run on every upgrade).</li>
+<li><strong>Fonts.</strong> System stacks (no network, email-safe) vs Google Fonts (<code>@import</code>, CSP and privacy implications).</li>
+<li><strong>Snapshot tests.</strong> Full-HTML snapshots churn on every release; prefer structural assertions unless the team accepts the churn.</li>
+<li><strong>Upgrade cadence.</strong> Releases are monthly and change output; pin <code>great_tables==1.2.*</code> and upgrade deliberately.</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in great-tables/.</footer>
+</body>
+</html>

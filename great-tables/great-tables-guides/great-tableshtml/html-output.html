@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HTML output: strings, files, web apps, email</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="building-tables.html">Building</a><a href="formatting-values.html">Formatting</a><a href="styling.html">Styling</a><a href="html-output.html" aria-current="page">HTML output</a><a href="interactive-tables.html">Interactive</a><a href="exporting-and-testing.html">Export & Test</a><a href="upgrading.html">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="html-output-strings-files-web-apps-email">HTML output: strings, files, web apps, email</h1>
+<p>Read when: putting a table into a web page, template, email, static site or file; several tables on one page; overriding or adding CSS; Content Security Policy; accessibility of the output; notebooks and Quarto.</p>
+<h2 id="rules">Rules</h2>
+<ul>
+<li>Set the id: <code>GT(df, id=&quot;orders&quot;)</code> or <code>.with_id(&quot;orders&quot;)</code>. Without it a fresh random 10-letter id is drawn on <strong>every</strong> <code>as_raw_html()</code> call, and header ids are bare (<code>id=&quot;title&quot;</code>, <code>id=&quot;&lt;column name&gt;&quot;</code>), so two tables on one page get duplicate ids and broken <code>aria-labelledby</code>/<code>headers</code> links. With an id, all header ids are prefixed (<code>orders-title</code>, <code>orders-amount</code>) and output is byte-for-byte reproducible.</li>
+<li>Ids must be unique per page and valid CSS identifiers (letters, digits, <code>-</code>, <code>_</code>; don't start with a digit), since the CSS selects <code>#&lt;id&gt;</code>.</li>
+<li>Take HTML from <code>as_raw_html()</code> / <code>write_raw_html()</code>. A <code>GT</code> also has <code>__html__()</code> (same string) and <code>_repr_html_()</code> (notebooks) and <code>__ft__()</code> (FastHTML) [1.2]. <code>str(gt)</code> is a debug repr, not HTML.</li>
+<li>Static tables contain no JavaScript. They need an inline <code>&lt;style&gt;</code> block (or <code>inline_css=True</code>).</li>
+<li>Escaping is on for unformatted body cells and plain-string labels, titles, notes and footnotes [1.0]. See <a href="formatting-values.html">formatting-values.md</a> before putting user-supplied text through <code>fmt()</code>, <code>fmt_passthrough(escape=False)</code>, <code>fmt_markdown()</code>, <code>md()</code> or <code>html()</code>.</li>
+</ul>
+<h2 id="what-as-raw-html-returns">What <code>as_raw_html()</code> returns</h2>
+<figure class="code"><figcaption>HTML</figcaption><pre class="hl"><code><span class="p">&lt;</span><span class="nt">div</span> <span class="na">id</span><span class="o">=</span><span class="s">"orders"</span> <span class="na">style</span><span class="o">=</span><span class="s">"padding-left:0px;padding-right:0px;padding-top:10px;padding-bottom:10px;overflow-x:auto;overflow-y:auto;width:auto;height:auto;"</span><span class="p">&gt;</span>
+<span class="p">&lt;</span><span class="nt">style</span><span class="p">&gt;</span>
+<span class="p">#</span><span class="nn">orders</span><span class="w"> </span><span class="nt">table</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">font-family</span><span class="p">:</span><span class="w"> </span><span class="o">-</span><span class="n">apple-system</span><span class="p">,</span><span class="w"> </span><span class="n">BlinkMacSystemFont</span><span class="p">,</span><span class="w"> </span><span class="s1">'Segoe UI'</span><span class="p">,</span><span class="w"> </span><span class="n">Roboto</span><span class="p">,</span><span class="w"> </span><span class="err">…</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<span class="p">#</span><span class="nn">orders</span><span class="w"> </span><span class="p">.</span><span class="nc">gt_table</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">display</span><span class="p">:</span><span class="w"> </span><span class="kc">table</span><span class="p">;</span><span class="w"> </span><span class="k">border-collapse</span><span class="p">:</span><span class="w"> </span><span class="kc">collapse</span><span class="p">;</span><span class="w"> </span><span class="err">…</span><span class="w"> </span><span class="p">}</span>
+<span class="err">…</span>
+<span class="p">&lt;/</span><span class="nt">style</span><span class="p">&gt;</span>
+<span class="p">&lt;</span><span class="nt">table</span> <span class="na">class</span><span class="o">=</span><span class="s">"gt_table"</span> <span class="na">aria-labelledby</span><span class="o">=</span><span class="s">"orders-title"</span> <span class="na">data-quarto-disable-processing</span><span class="o">=</span><span class="s">"false"</span> <span class="na">data-quarto-bootstrap</span><span class="o">=</span><span class="s">"false"</span><span class="p">&gt;</span>
+<span class="p">&lt;</span><span class="nt">thead</span><span class="p">&gt;</span> … title/subtitle rows (td.gt_heading), column labels (th.gt_col_heading scope="col" id="orders-amount") … <span class="p">&lt;/</span><span class="nt">thead</span><span class="p">&gt;</span>
+<span class="p">&lt;</span><span class="nt">tbody</span> <span class="na">class</span><span class="o">=</span><span class="s">"gt_table_body"</span><span class="p">&gt;</span> <span class="p">&lt;</span><span class="nt">tr</span><span class="p">&gt;&lt;</span><span class="nt">td</span> <span class="na">headers</span><span class="o">=</span><span class="s">"orders-amount"</span> <span class="na">class</span><span class="o">=</span><span class="s">"gt_row gt_right"</span><span class="p">&gt;</span>$1,234.00<span class="p">&lt;/</span><span class="nt">td</span><span class="p">&gt;&lt;/</span><span class="nt">tr</span><span class="p">&gt;</span> … <span class="p">&lt;/</span><span class="nt">tbody</span><span class="p">&gt;</span>
+<span class="p">&lt;</span><span class="nt">tfoot</span><span class="p">&gt;</span> … footnotes, then source notes … <span class="p">&lt;/</span><span class="nt">tfoot</span><span class="p">&gt;</span>
+<span class="p">&lt;/</span><span class="nt">table</span><span class="p">&gt;</span>
+<span class="p">&lt;/</span><span class="nt">div</span><span class="p">&gt;</span></code></pre></figure>
+<ul>
+<li>The wrapper <code>div</code> is the scroll container (<code>tab_options(container_*)</code>); the table is centred inside it (<code>margin: auto</code>).</li>
+<li>Every CSS rule is scoped to <code>#&lt;id&gt;</code> [1.2], so the table's CSS never leaks into the page. The page's CSS <strong>can</strong> leak into the table (see &quot;Page CSS fights the table&quot;).</li>
+<li>Classes you can target: <code>gt_table</code>, <code>gt_heading</code>, <code>gt_title</code>, <code>gt_subtitle</code>, <code>gt_col_headings</code>, <code>gt_col_heading</code>, <code>gt_column_spanner</code>, <code>gt_table_body</code>, <code>gt_row</code>, <code>gt_stub</code>, <code>gt_group_heading</code>, <code>gt_striped</code>, <code>gt_summary_row</code>, <code>gt_grand_summary_row</code>, <code>gt_footnotes</code>, <code>gt_footnote</code>, <code>gt_footnote_marks</code>, <code>gt_sourcenotes</code>, <code>gt_sourcenote</code>, <code>gt_left</code>/<code>gt_center</code>/<code>gt_right</code>.</li>
+</ul>
+<h2 id="options">Options</h2>
+<table>
+<thead>
+<tr>
+<th>Call</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>as_raw_html()</code></td>
+<td>fragment: <code>div</code> + <code>&lt;style&gt;</code> + <code>table</code></td>
+</tr>
+<tr>
+<td><code>as_raw_html(make_page=True)</code></td>
+<td><code>&lt;!DOCTYPE html&gt;&lt;html lang=&quot;en&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;/&gt;&lt;/head&gt;&lt;body&gt;…&lt;/body&gt;&lt;/html&gt;</code>; no <code>&lt;title&gt;</code>, no viewport meta</td>
+</tr>
+<tr>
+<td><code>as_raw_html(inline_css=True)</code></td>
+<td>no <code>&lt;style&gt;</code>; every rule copied into <code>style=&quot;&quot;</code> attributes (needs <code>css-inline</code>, else <code>ImportError</code>)</td>
+</tr>
+<tr>
+<td><code>as_raw_html(all_important=True)</code></td>
+<td>every declaration gets <code>!important</code></td>
+</tr>
+<tr>
+<td><code>as_raw_html(runtime=&quot;none&quot;)</code> [1.2]</td>
+<td>interactive tables only: omit the JS/CSS runtime (<a href="interactive-tables.html">interactive-tables.md</a>)</td>
+</tr>
+<tr>
+<td><code>write_raw_html(path, encoding=&quot;utf-8&quot;, newline=None, …)</code></td>
+<td>same options, written to a file; returns <code>None</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>make_page=True</code> is fine for a quick file to open or attach. For a page you publish, write your own template (title, viewport, site CSS) and insert the fragment.</p>
+<h2 id="writing-a-standalone-file">Writing a standalone file</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span>
+
+<span class="n">orders</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"region"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"North"</span><span class="p">,</span> <span class="s2">"South"</span><span class="p">],</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="p">[</span><span class="mf">1234.0</span><span class="p">,</span> <span class="kc">None</span><span class="p">]})</span>
+
+<span class="n">table</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">GT</span><span class="p">(</span><span class="n">orders</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"orders"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">tab_header</span><span class="p">(</span><span class="n">title</span><span class="o">=</span><span class="s2">"Orders by region"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">cols_label</span><span class="p">(</span><span class="n">region</span><span class="o">=</span><span class="s2">"Region"</span><span class="p">,</span> <span class="n">amount</span><span class="o">=</span><span class="s2">"Amount"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_currency</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"amount"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">sub_missing</span><span class="p">(</span><span class="n">missing_text</span><span class="o">=</span><span class="s2">"–"</span><span class="p">)</span>
+<span class="p">)</span>
+
+<span class="n">out</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="s2">"build"</span><span class="p">)</span>
+<span class="n">out</span><span class="o">.</span><span class="n">mkdir</span><span class="p">(</span><span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">table</span><span class="o">.</span><span class="n">write_raw_html</span><span class="p">(</span><span class="n">out</span> <span class="o">/</span> <span class="s2">"orders.html"</span><span class="p">,</span> <span class="n">make_page</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span></code></pre></figure>
+<h2 id="jinja2-and-flask">Jinja2 and Flask</h2>
+<p>Jinja's autoescape calls <code>__html__()</code>, so a <code>GT</code> object can go straight into <code>{{ table }}</code> without <code>|safe</code>. Pass the object (or <code>Markup(table.as_raw_html())</code>), never a plain <code>str</code> of the HTML (it gets escaped) and never user text marked safe.</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">flask</span><span class="w"> </span><span class="kn">import</span> <span class="n">Flask</span><span class="p">,</span> <span class="n">render_template_string</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span>
+
+<span class="n">app</span> <span class="o">=</span> <span class="n">Flask</span><span class="p">(</span><span class="vm">__name__</span><span class="p">)</span>
+
+<span class="n">PAGE</span> <span class="o">=</span> <span class="s2">"""&lt;!DOCTYPE html&gt;</span>
+<span class="s2">&lt;html lang="en"&gt;</span>
+<span class="s2">&lt;head&gt;&lt;meta charset="utf-8"&gt;&lt;title&gt;{{ title }}&lt;/title&gt;</span>
+<span class="s2">&lt;meta name="viewport" content="width=device-width, initial-scale=1"&gt;&lt;/head&gt;</span>
+<span class="s2">&lt;body&gt;&lt;main&gt;{{ table }}&lt;/main&gt;&lt;/body&gt;</span>
+<span class="s2">&lt;/html&gt;"""</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">orders_table</span><span class="p">(</span><span class="n">df</span><span class="p">:</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">GT</span><span class="p">:</span>
+    <span class="k">return</span> <span class="p">(</span>
+        <span class="n">GT</span><span class="p">(</span><span class="n">df</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"orders"</span><span class="p">)</span>
+        <span class="o">.</span><span class="n">tab_header</span><span class="p">(</span><span class="n">title</span><span class="o">=</span><span class="s2">"Orders"</span><span class="p">)</span>
+        <span class="o">.</span><span class="n">fmt_currency</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"amount"</span><span class="p">)</span>
+        <span class="o">.</span><span class="n">sub_missing</span><span class="p">()</span>
+    <span class="p">)</span>
+
+
+<span class="nd">@app</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"/orders"</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">orders</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="n">df</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"customer"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"&lt;script&gt;alert(1)&lt;/script&gt;"</span><span class="p">,</span> <span class="s2">"Ada"</span><span class="p">],</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="p">[</span><span class="mf">10.0</span><span class="p">,</span> <span class="mf">25.5</span><span class="p">]})</span>
+    <span class="k">return</span> <span class="n">render_template_string</span><span class="p">(</span><span class="n">PAGE</span><span class="p">,</span> <span class="n">title</span><span class="o">=</span><span class="s2">"Orders"</span><span class="p">,</span> <span class="n">table</span><span class="o">=</span><span class="n">orders_table</span><span class="p">(</span><span class="n">df</span><span class="p">))</span></code></pre></figure>
+<p>The <code>&lt;script&gt;</code> customer name renders as text (<code>&amp;lt;script&amp;gt;…</code>): unformatted cells are escaped.</p>
+<h2 id="django-and-fasthtml">Django and FastHTML</h2>
+<ul>
+<li>Django turns template values into strings first, so <code>{{ table }}</code> would print the repr. Pass <code>mark_safe(table.as_raw_html())</code> from the view (or <code>{{ table_html|safe }}</code>).</li>
+<li>FastHTML: a <code>GT</code> works as a component (<code>Div(table)</code>) or route return value via <code>__ft__()</code> [1.2]; for raw HTML use <code>NotStr(table.as_raw_html())</code>.</li>
+</ul>
+<h2 id="email">Email</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span>
+
+<span class="n">summary</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"metric"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"Signups"</span><span class="p">,</span> <span class="s2">"Churn"</span><span class="p">],</span> <span class="s2">"value"</span><span class="p">:</span> <span class="p">[</span><span class="mf">1520.0</span><span class="p">,</span> <span class="mf">0.031</span><span class="p">]})</span>
+
+<span class="n">email_html</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">GT</span><span class="p">(</span><span class="n">summary</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"weekly"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">tab_header</span><span class="p">(</span><span class="n">title</span><span class="o">=</span><span class="s2">"Weekly summary"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_integer</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"value"</span><span class="p">,</span> <span class="n">rows</span><span class="o">=</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
+    <span class="o">.</span><span class="n">fmt_percent</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"value"</span><span class="p">,</span> <span class="n">rows</span><span class="o">=</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">decimals</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">as_raw_html</span><span class="p">(</span><span class="n">inline_css</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="p">)</span>
+<span class="k">assert</span> <span class="s2">"&lt;style"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">email_html</span></code></pre></figure>
+<ul>
+<li>Install <code>css-inline</code> (<code>pip install &quot;great_tables[extra]&quot;</code>).</li>
+<li>Don't use <code>opt_interactive()</code>/<code>GTI</code> in email: <code>inline_css</code> is ignored for them, with a warning [1.2]; use <code>opt_interactive(active=False)</code> or leave it off.</li>
+<li>Google fonts (<code>google_font()</code>) arrive via <code>@import</code> in <code>&lt;style&gt;</code>, which inlining drops; most clients block web fonts anyway. Use <code>opt_table_font(stack=...)</code> system stacks.</li>
+<li>Embed the fragment in the email body; images from <code>fmt_image()</code> are inlined as base64 by default (<code>encode=True</code>), which some clients block.</li>
+</ul>
+<h2 id="several-tables-on-one-page">Several tables on one page</h2>
+<ul>
+<li>Distinct ids per table. Each fragment carries its own <code>&lt;style&gt;</code>; that is expected and harmless.</li>
+<li>For shared look, define the styling once in a Python function that takes a <code>GT</code> and returns a <code>GT</code>, and apply it with <code>gt.pipe(house_style)</code>.</li>
+<li>Interactive tables: include the runtime once in <code>&lt;head&gt;</code> with <code>runtime_tags()</code>, give each table <code>as_raw_html(runtime=&quot;none&quot;)</code> (<a href="interactive-tables.html">interactive-tables.md</a>).</li>
+</ul>
+<h2 id="page-css-fights-the-table">Page CSS fights the table</h2>
+<p>Site-wide rules (Bootstrap, Tailwind preflight, a CMS theme) may restyle <code>table</code>, <code>th</code>, <code>td</code> or <code>tr:nth-child</code>.</p>
+<ul>
+<li>First try <code>as_raw_html(all_important=True)</code>: GT's own declarations win against non-<code>!important</code> page rules.</li>
+<li>Otherwise add targeted overrides with <code>opt_css()</code> scoped to the id; don't edit the generated HTML.</li>
+<li>Quarto: GT sets <code>data-quarto-disable-processing=&quot;false&quot;</code>; set <code>tab_options(quarto_disable_processing=True)</code> if Quarto's Bootstrap table styling interferes.</li>
+</ul>
+<h2 id="size-width-and-scrolling">Size, width and scrolling</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span>
+
+<span class="n">wide</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="sa">f</span><span class="s2">"col_</span><span class="si">{</span><span class="n">i</span><span class="si">}</span><span class="s2">"</span><span class="p">:</span> <span class="p">[</span><span class="n">i</span> <span class="o">*</span> <span class="mf">1.5</span><span class="p">]</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">30</span><span class="p">)})</span>
+
+<span class="n">table</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">GT</span><span class="p">(</span><span class="n">wide</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"wide"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_number</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">decimals</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>  <span class="c1"># None = all columns</span>
+    <span class="o">.</span><span class="n">tab_options</span><span class="p">(</span>
+        <span class="n">container_width</span><span class="o">=</span><span class="s2">"100%"</span><span class="p">,</span>        <span class="c1"># wrapper div width</span>
+        <span class="n">container_overflow_x</span><span class="o">=</span><span class="s2">"auto"</span><span class="p">,</span>   <span class="c1"># horizontal scroll inside the wrapper</span>
+        <span class="n">table_width</span><span class="o">=</span><span class="s2">"auto"</span><span class="p">,</span>            <span class="c1"># or "100%" to stretch the table</span>
+        <span class="n">table_font_size</span><span class="o">=</span><span class="s2">"14px"</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="o">.</span><span class="n">cols_width</span><span class="p">(</span><span class="n">cases</span><span class="o">=</span><span class="p">{</span><span class="s2">"col_0"</span><span class="p">:</span> <span class="s2">"120px"</span><span class="p">})</span>
+<span class="p">)</span></code></pre></figure>
+<ul>
+<li><code>container_height</code> + <code>container_overflow_y=&quot;auto&quot;</code> gives a scrolling box (header rows scroll too; for sticky labels use an interactive table with <code>height=</code>).</li>
+<li><code>table_layout=&quot;fixed&quot;</code> with <code>cols_width</code> gives predictable column widths.</li>
+</ul>
+<h2 id="custom-css">Custom CSS</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"name"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"Ada"</span><span class="p">,</span> <span class="s2">"Linus"</span><span class="p">],</span> <span class="s2">"score"</span><span class="p">:</span> <span class="p">[</span><span class="mf">97.5</span><span class="p">,</span> <span class="mf">88.0</span><span class="p">]})</span>
+
+<span class="n">table</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">GT</span><span class="p">(</span><span class="n">df</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"scores"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_number</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"score"</span><span class="p">,</span> <span class="n">decimals</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">opt_css</span><span class="p">(</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        #scores .gt_table { font-variant-numeric: tabular-nums; }</span>
+<span class="sd">        #scores .gt_row:hover { background-color: #f3f6fa; }</span>
+<span class="sd">        @media (prefers-color-scheme: dark) {</span>
+<span class="sd">          #scores .gt_table, #scores .gt_heading, #scores .gt_col_heading { background-color: #1e1e1e; color: #e6e6e6; }</span>
+<span class="sd">        }</span>
+<span class="sd">        """</span>
+    <span class="p">)</span>
+<span class="p">)</span></code></pre></figure>
+<ul>
+<li><code>opt_css()</code> appends to the table's <code>&lt;style&gt;</code>; with <code>add=False</code> it replaces earlier <code>opt_css</code>. Always prefix selectors with <code>#&lt;id&gt;</code>, which requires a fixed id.</li>
+<li>1.2.0 has no built-in dark mode. A media query like the one above is the workaround; cover every part you use (body cells, stub, footnotes) and test both schemes.</li>
+<li>For a style on specific cells, use <code>tab_style(style.css(&quot;…&quot;), loc.…)</code> instead (<a href="styling.html">styling.md</a>).</li>
+</ul>
+<h2 id="content-security-policy">Content Security Policy</h2>
+<ul>
+<li>Static table: inline <code>&lt;style&gt;</code> and <code>style=&quot;&quot;</code> attributes, no scripts. The policy needs <code>style-src 'unsafe-inline'</code> (or put the fragment through <code>inline_css=True</code>, which still uses <code>style=&quot;&quot;</code>).</li>
+<li><code>google_font()</code> adds <code>@import url('https://fonts.googleapis.com/…')</code>: allow <code>fonts.googleapis.com</code> in <code>style-src</code> and <code>fonts.gstatic.com</code> in <code>font-src</code>, or use system font stacks.</li>
+<li><code>fmt_image()</code> emits <code>data:</code> URIs by default: allow <code>img-src data:</code> or pass <code>encode=False</code> to link the files.</li>
+<li>Interactive tables add scripts: see <a href="interactive-tables.html">interactive-tables.md</a> (<code>runtime_tags(url=…, nonce=…)</code>).</li>
+</ul>
+<h2 id="accessibility-built-in-nothing-to-set-up">Accessibility (built in, nothing to set up)</h2>
+<ul>
+<li>Column labels and spanners are <code>&lt;th scope=&quot;col&quot;&gt;</code>/<code>&quot;colgroup&quot;</code>; stub cells <code>&lt;th scope=&quot;row&quot;&gt;</code>; every body cell lists its headers in <code>headers=&quot;&quot;</code> [1.1]. Use <code>rowname_col=</code> for the identifying column so it becomes a row header.</li>
+<li>A title from <code>tab_header()</code> names the table: <code>aria-labelledby</code> (and <code>aria-describedby</code> for the subtitle) [1.1]. Always give a title.</li>
+<li><code>fmt_image(alt=…)</code>, <code>fmt_nanoplot(alt=…)</code> set text alternatives; flags are titled; icons are hidden from assistive tech, so keep a text label beside them [1.1].</li>
+<li><code>data_color()</code> picks contrasting text (APCA by default); don't encode meaning in color alone.</li>
+</ul>
+<h2 id="notebooks-quarto-scripts">Notebooks, Quarto, scripts</h2>
+<ul>
+<li>Jupyter, VS Code, Quarto, marimo: a <code>GT</code> as the last expression renders via <code>_repr_html_()</code>.</li>
+<li>From a script or REPL: <code>table.show()</code> (<code>target=&quot;auto&quot; | &quot;notebook&quot; | &quot;browser&quot;</code>) opens a browser when there's no notebook.</li>
+<li>Polars <code>df.style</code> returns a <code>GT</code> (same API).</li>
+</ul>
+<h2 id="sources">Sources</h2>
+<ul>
+<li><a class="ext" href="https://posit-dev.github.io/great-tables/reference/GT.as_raw_html.html">https://posit-dev.github.io/great-tables/reference/GT.as_raw_html.html</a>, …/GT.write_raw_html.html, …/GT.opt_css.html, …/GT.with_id.html</li>
+<li>User Guide: &quot;Exporting and Saving Tables&quot;, &quot;Formatting Values&quot; (HTML escaping), &quot;Accessibility&quot; (repo tag <code>v1.2.0</code>, <code>user_guide/21-*.qmd</code>, <code>08-*.qmd</code>, <code>23-*.qmd</code>)</li>
+<li><code>great_tables/web.py</code> docstring (Flask, Django, FastHTML) at tag <code>v1.2.0</code></li>
+<li>Local check with great_tables 1.2.0: id prefixes, random ids, CSS scoping, <code>make_page</code> head, <code>inline_css</code> without <code>css-inline</code>, Jinja autoescape, escaping of <code>&lt;script&gt;</code> cell text</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in great-tables/.</footer>
+</body>
+</html>

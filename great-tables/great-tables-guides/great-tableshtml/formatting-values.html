@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Formatting values, missing data, escaping, rich cells</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="building-tables.html">Building</a><a href="formatting-values.html" aria-current="page">Formatting</a><a href="styling.html">Styling</a><a href="html-output.html">HTML output</a><a href="interactive-tables.html">Interactive</a><a href="exporting-and-testing.html">Export & Test</a><a href="upgrading.html">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="formatting-values-missing-data-escaping-rich-cells">Formatting values, missing data, escaping, rich cells</h1>
+<p>Read when: turning raw numbers, dates or text into display strings; locales; missing values; replacing values; Markdown or HTML inside cells; untrusted text; links, images, icons, flags, sparklines.</p>
+<h2 id="rules">Rules</h2>
+<ul>
+<li>Formatting changes only what is shown; sorting (interactive), <code>data_color</code>, <code>tab_style_body</code> and summary rows still use raw values.</li>
+<li>Pick the formatter by meaning: <code>fmt_integer</code>, <code>fmt_number</code>, <code>fmt_currency</code>, <code>fmt_percent</code>, <code>fmt_date</code>/<code>fmt_time</code>/<code>fmt_datetime</code>. Don't pre-format in the DataFrame (strings lose alignment, locale and sorting).</li>
+<li>Call <code>sub_missing()</code> on every table that can hold nulls or NaN. Without it a missing value prints <code>None</code> (or <code>NaN</code>) <strong>even in formatted columns</strong>.</li>
+<li>Apply a numeric formatter only to numeric columns: <code>fmt_number</code> on a string column raises <code>TypeError</code> in 1.2.0.</li>
+<li>A formatter's output is inserted as HTML without escaping. Only unformatted cells, <code>fmt_passthrough()</code> (default <code>escape=True</code>), <code>sub_*</code> replacement text and plain-string labels/notes are escaped [1.0].</li>
+<li><code>fmt(fn)</code> calls <code>fn</code> on each raw value, including <code>None</code>: handle it, and escape any text you embed (<code>html.escape</code>).</li>
+<li>The last <code>fmt_*</code> targeting a cell wins. <code>sub_*</code> apply after formatting.</li>
+</ul>
+<h2 id="numbers">Numbers</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span>
+
+<span class="n">metrics</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">(</span>
+    <span class="p">{</span>
+        <span class="s2">"item"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"Revenue"</span><span class="p">,</span> <span class="s2">"Users"</span><span class="p">,</span> <span class="s2">"Conversion"</span><span class="p">,</span> <span class="s2">"Latency"</span><span class="p">],</span>
+        <span class="s2">"value"</span><span class="p">:</span> <span class="p">[</span><span class="mf">1_234_567.891</span><span class="p">,</span> <span class="mf">48_210.0</span><span class="p">,</span> <span class="mf">0.0347</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span>
+    <span class="p">}</span>
+<span class="p">)</span>
+
+<span class="n">table</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">GT</span><span class="p">(</span><span class="n">metrics</span><span class="p">,</span> <span class="n">rowname_col</span><span class="o">=</span><span class="s2">"item"</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"metrics"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_currency</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"value"</span><span class="p">,</span> <span class="n">rows</span><span class="o">=</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">currency</span><span class="o">=</span><span class="s2">"USD"</span><span class="p">,</span> <span class="n">compact</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>   <span class="c1"># $1.23M</span>
+    <span class="o">.</span><span class="n">fmt_integer</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"value"</span><span class="p">,</span> <span class="n">rows</span><span class="o">=</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>                                  <span class="c1"># 48,210</span>
+    <span class="o">.</span><span class="n">fmt_percent</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"value"</span><span class="p">,</span> <span class="n">rows</span><span class="o">=</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span> <span class="n">decimals</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>                      <span class="c1"># 3.5%</span>
+    <span class="o">.</span><span class="n">sub_missing</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"value"</span><span class="p">,</span> <span class="n">missing_text</span><span class="o">=</span><span class="s2">"n/a"</span><span class="p">)</span>
+<span class="p">)</span></code></pre></figure>
+<p>Common arguments on numeric formatters: <code>decimals</code>, <code>n_sigfig</code>, <code>drop_trailing_zeros</code>, <code>use_seps</code>, <code>sep_mark</code>/<code>dec_mark</code>, <code>scale_by</code>, <code>compact</code> (K/M/B), <code>pattern=&quot;{x} kg&quot;</code>, <code>force_sign</code>, <code>accounting</code> (parentheses for negatives), <code>locale</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Formatter</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>fmt_number(decimals=2)</code></td>
+<td>general numbers</td>
+</tr>
+<tr>
+<td><code>fmt_integer()</code></td>
+<td>rounds, no decimals</td>
+</tr>
+<tr>
+<td><code>fmt_currency(currency=&quot;EUR&quot;, use_subunits=True, placement=&quot;left&quot;)</code></td>
+<td>ISO 4217 code; <code>decimals</code> defaults to the currency's minor unit</td>
+</tr>
+<tr>
+<td><code>fmt_percent(scale_values=True)</code></td>
+<td><code>0.25</code> -&gt; <code>25.00%</code>; <code>scale_values=False</code> if data is already 25</td>
+</tr>
+<tr>
+<td><code>fmt_scientific</code>, <code>fmt_engineering</code>, <code>fmt_number_si</code>, <code>fmt_bytes(standard=&quot;decimal&quot; or &quot;binary&quot;)</code>, <code>fmt_partsper</code>, <code>fmt_fraction</code> [1.0], <code>fmt_roman</code>, <code>fmt_index</code> [1.0]</td>
+<td>specialised</td>
+</tr>
+<tr>
+<td><code>fmt_units()</code></td>
+<td>units notation in cells (<code>&quot;m^2 s^-1&quot;</code>); <code>fmt_chem()</code> [1.0] for formulas</td>
+</tr>
+<tr>
+<td><code>cols_align_decimal()</code> [1.1]</td>
+<td>lines numbers up on the decimal mark</td>
+</tr>
+</tbody>
+</table>
+<h2 id="locales">Locales</h2>
+<ul>
+<li>Table-wide: <code>GT(df, locale=&quot;de&quot;)</code> or <code>.with_locale(&quot;de&quot;)</code>; per call: <code>fmt_number(locale=&quot;fr&quot;)</code>. Babel locale names, case-insensitive [1.0].</li>
+<li><code>de</code>: <code>1.234.567,89</code>; <code>fr</code>: <code>1 234 567,89</code> (narrow no-break spaces); dates are localized too (<code>9 März 2026</code>).</li>
+<li>Locale sets marks and grouping (including minimum grouping digits [1.1]); explicit <code>sep_mark</code>/<code>dec_mark</code> override it.</li>
+</ul>
+<h2 id="dates-and-times">Dates and times</h2>
+<ul>
+<li><code>fmt_date(date_style=…)</code>: <code>&quot;iso&quot;</code> (default), <code>&quot;day_month_year&quot;</code>, <code>&quot;month_day_year&quot;</code>, <code>&quot;m_day_year&quot;</code>, <code>&quot;wday_month_day_year&quot;</code>, <code>&quot;year_quarter&quot;</code>, <code>&quot;year_week&quot;</code>, or a CLDR skeleton (<code>&quot;yMMMd&quot;</code>, <code>&quot;yMMMEd&quot;</code>, <code>&quot;MMMd&quot;</code>, <code>&quot;yQQQ&quot;</code>, …).</li>
+<li><code>fmt_time(time_style=…)</code>: <code>&quot;iso&quot;</code>, <code>&quot;iso-short&quot;</code>, <code>&quot;h_m_p&quot;</code>, <code>&quot;Hm&quot;</code>, <code>&quot;hm&quot;</code>, <code>&quot;Hms&quot;</code>, …; <code>fmt_datetime(date_style, time_style, sep=&quot; &quot;, format_str=None)</code> (or a <code>strftime</code> <code>format_str</code>).</li>
+<li>Input: <code>date</code>/<code>datetime</code> columns, or ISO strings (<code>&quot;2026-03-09&quot;</code>, <code>&quot;2026-03-09 14:30:00&quot;</code>). Convert timezone-aware values to the zone you want to show before <code>GT()</code> (a Polars <code>+05:00</code> value printed in UTC in a local check).</li>
+<li><code>fmt_duration(input_units=&quot;seconds&quot;, output_units=[&quot;hours&quot;, &quot;minutes&quot;], duration_style=&quot;narrow&quot;|&quot;wide&quot;|&quot;colon-sep&quot;|&quot;iso&quot;)</code> for elapsed time.</li>
+</ul>
+<h2 id="missing-and-special-values">Missing and special values</h2>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Replaces</th>
+<th>Default text</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sub_missing(missing_text=None)</code></td>
+<td>null, NaN</td>
+<td>an em dash</td>
+</tr>
+<tr>
+<td><code>sub_zero(zero_text=&quot;nil&quot;)</code></td>
+<td>exact zeros</td>
+<td><code>nil</code></td>
+</tr>
+<tr>
+<td><code>sub_small_vals(threshold=0.01)</code></td>
+<td><code>0 &lt; x &lt; threshold</code> (<code>sign=&quot;-&quot;</code>: negatives)</td>
+<td><code>&lt;0.01</code></td>
+</tr>
+<tr>
+<td><code>sub_large_vals(threshold=1e12)</code></td>
+<td><code>x &gt;= threshold</code> (<code>sign=&quot;-&quot;</code>: negatives)</td>
+<td><code>≥1e+12</code></td>
+</tr>
+<tr>
+<td><code>sub_values(values=…, pattern=…, fn=…, replacement=…)</code></td>
+<td>matches</td>
+<td>given</td>
+</tr>
+</tbody>
+</table>
+<p>Replacement strings are escaped; pass <code>html(&quot;…&quot;)</code>/<code>md(&quot;…&quot;)</code> as <code>missing_text</code> for markup.</p>
+<h2 id="booleans-links-text">Booleans, links, text</h2>
+<ul>
+<li><code>fmt_tf(tf_style=…, true_val=None, false_val=None, na_val=None, colors=None)</code>; styles: <code>&quot;true-false&quot;</code> (default), <code>&quot;yes-no&quot;</code>, <code>&quot;up-down&quot;</code>, <code>&quot;check-mark&quot;</code>, <code>&quot;circles&quot;</code>, <code>&quot;squares&quot;</code>, <code>&quot;diamonds&quot;</code>, <code>&quot;arrows&quot;</code>, <code>&quot;triangles&quot;</code>, <code>&quot;triangles-lr&quot;</code>.</li>
+<li><code>fmt_url(label=None, as_button=False, target=&quot;_blank&quot;)</code>, <code>fmt_email(display_name=None)</code> [1.0]. <strong>In 1.2.0 these don't escape or validate the URL</strong>: a value like <code>x&quot; onmouseover=&quot;…&quot;</code> or <code>javascript:…</code> passes into <code>href</code>. Validate (<code>https://</code> only) and reject or escape untrusted URLs first (fixed on <code>main</code> after 1.2.0, unreleased).</li>
+<li><code>text_replace(pattern, replacement, locations)</code>, <code>text_case_match((&quot;a&quot;, &quot;b&quot;), …, default=None)</code>, <code>text_case_when((predicate, &quot;x&quot;), …)</code>, <code>text_transform(locations, fn)</code>. These receive the cell's <strong>rendered</strong> text (already escaped for unformatted cells) and insert what they return as HTML.</li>
+</ul>
+<h2 id="markdown-and-html-in-cells">Markdown and HTML in cells</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">html</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">html_lib</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span>
+
+<span class="n">posts</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">(</span>
+    <span class="p">{</span>
+        <span class="s2">"title"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"Release **1.2**"</span><span class="p">,</span> <span class="s2">"Fix &lt;b&gt;bug&lt;/b&gt;"</span><span class="p">],</span>      <span class="c1"># trusted (written by us)</span>
+        <span class="s2">"author"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"&lt;script&gt;alert(1)&lt;/script&gt;"</span><span class="p">,</span> <span class="s2">"Grace"</span><span class="p">],</span>     <span class="c1"># untrusted (user input)</span>
+        <span class="s2">"votes"</span><span class="p">:</span> <span class="p">[</span><span class="mi">12</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span>
+    <span class="p">}</span>
+<span class="p">)</span>
+
+<span class="n">table</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">GT</span><span class="p">(</span><span class="n">posts</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"posts"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_markdown</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"title"</span><span class="p">)</span>                 <span class="c1"># Markdown -&gt; HTML; raw HTML inside passes through</span>
+    <span class="o">.</span><span class="n">fmt</span><span class="p">(</span><span class="k">lambda</span> <span class="n">v</span><span class="p">:</span> <span class="sa">f</span><span class="s2">"&lt;em&gt;</span><span class="si">{</span><span class="n">html_lib</span><span class="o">.</span><span class="n">escape</span><span class="p">(</span><span class="n">v</span><span class="p">)</span><span class="si">}</span><span class="s2">&lt;/em&gt;"</span><span class="p">,</span> <span class="n">columns</span><span class="o">=</span><span class="s2">"author"</span><span class="p">)</span>   <span class="c1"># escape untrusted text yourself</span>
+    <span class="o">.</span><span class="n">fmt_integer</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"votes"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">sub_missing</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"votes"</span><span class="p">,</span> <span class="n">missing_text</span><span class="o">=</span><span class="s2">"0"</span><span class="p">)</span>
+<span class="p">)</span></code></pre></figure>
+<ul>
+<li><code>fmt_markdown()</code> and <code>md()</code> keep raw HTML and <code>javascript:</code> links from the source text: use them only on trusted text.</li>
+<li>To mark whole cells as trusted HTML: <code>fmt_passthrough(columns, escape=False)</code> or <code>fmt(lambda v: html(v).to_html())</code>. Returning an <code>html()</code> object directly from <code>fmt</code> renders its repr; call <code>.to_html()</code>.</li>
+<li>In headers, labels, footnotes and notes: plain <code>str</code> is escaped; <code>md(&quot;…&quot;)</code>/<code>html(&quot;…&quot;)</code> are trusted.</li>
+</ul>
+<h2 id="images-icons-flags-sparklines">Images, icons, flags, sparklines</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span><span class="p">,</span> <span class="n">from_column</span>
+
+<span class="n">teams</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">(</span>
+    <span class="p">{</span>
+        <span class="s2">"country"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"GB"</span><span class="p">,</span> <span class="s2">"JP"</span><span class="p">],</span>
+        <span class="s2">"logo"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"https://example.com/gb.png"</span><span class="p">,</span> <span class="s2">"https://example.com/jp.png"</span><span class="p">],</span>
+        <span class="s2">"logo_alt"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"UK team logo"</span><span class="p">,</span> <span class="s2">"Japan team logo"</span><span class="p">],</span>
+        <span class="s2">"form"</span><span class="p">:</span> <span class="p">[[</span><span class="mf">3.0</span><span class="p">,</span> <span class="mf">5.0</span><span class="p">,</span> <span class="mf">4.0</span><span class="p">,</span> <span class="mf">8.0</span><span class="p">],</span> <span class="p">[</span><span class="mf">6.0</span><span class="p">,</span> <span class="mf">5.0</span><span class="p">,</span> <span class="mf">5.0</span><span class="p">,</span> <span class="mf">4.0</span><span class="p">]],</span>
+        <span class="s2">"status"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"circle-check"</span><span class="p">,</span> <span class="s2">"circle-xmark"</span><span class="p">],</span>
+    <span class="p">}</span>
+<span class="p">)</span>
+
+<span class="n">table</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">GT</span><span class="p">(</span><span class="n">teams</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"teams"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_flag</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"country"</span><span class="p">)</span>                                    <span class="c1"># inline SVG, titled with the country</span>
+    <span class="o">.</span><span class="n">fmt_image</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"logo"</span><span class="p">,</span> <span class="n">height</span><span class="o">=</span><span class="mi">24</span><span class="p">,</span> <span class="n">alt</span><span class="o">=</span><span class="n">from_column</span><span class="p">(</span><span class="s2">"logo_alt"</span><span class="p">))</span>
+    <span class="o">.</span><span class="n">fmt_nanoplot</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"form"</span><span class="p">,</span> <span class="n">plot_type</span><span class="o">=</span><span class="s2">"line"</span><span class="p">,</span> <span class="n">alt</span><span class="o">=</span><span class="s2">"Recent form: </span><span class="si">{x}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_icon</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"status"</span><span class="p">)</span>                                     <span class="c1"># Font Awesome name, aria-hidden</span>
+    <span class="o">.</span><span class="n">cols_hide</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"logo_alt"</span><span class="p">)</span>
+<span class="p">)</span></code></pre></figure>
+<ul>
+<li><code>fmt_image(path=None, file_pattern=&quot;{}&quot;, encode=True, height=None, width=None, alt=None)</code>: local files are inlined as base64 <code>data:</code> URIs (<code>encode=False</code> links them); URLs are linked as-is.</li>
+<li><code>fmt_nanoplot(plot_type=&quot;line&quot; | &quot;bar&quot; | &quot;boxplot&quot;, reference_line=None, autoscale=False, options=nanoplot_options(...))</code>: column values are lists, or strings of numbers separated by spaces/commas. Output is inline SVG with an <code>aria-label</code> summary [1.1].</li>
+<li><code>fmt_icon</code> uses bundled Font Awesome data [1.2] (no network); <code>fill_color</code> can be a dict per icon name. Icons are decorative: keep text nearby.</li>
+<li><code>fmt_flag</code> takes ISO 3166-1 alpha-2/alpha-3 codes; invalid codes are left as text [1.1].</li>
+</ul>
+<h2 id="formatting-outside-a-table-vals">Formatting outside a table: <code>vals</code></h2>
+<p><code>from great_tables import vals</code> mirrors the formatters for plain values: <code>vals.fmt_number([1.5, 2], decimals=1) == [&quot;1.5&quot;, &quot;2.0&quot;]</code>, <code>vals.fmt_currency(3.0, currency=&quot;JPY&quot;) == [&quot;&amp;#165;3&quot;]</code>. They return lists of HTML strings (entities included). Use them in <code>summary_rows(fmt=…)</code> and labels.</p>
+<h2 id="sources">Sources</h2>
+<ul>
+<li><a class="ext" href="https://posit-dev.github.io/great-tables/reference/">https://posit-dev.github.io/great-tables/reference/</a> (fmt_<em>, sub_</em>, text_*, vals)</li>
+<li>User Guide &quot;Formatting Values&quot; (HTML escaping section), &quot;More Formatting&quot;, &quot;Substituting Values&quot;, &quot;Text Transforms&quot;, &quot;Nanoplots&quot; (repo tag <code>v1.2.0</code>)</li>
+<li>great-tables PR #1257 (escaping in <code>fmt_url</code>/<code>fmt_email</code>, merged 2026-12-05, after 1.2.0)</li>
+<li>Local check with great_tables 1.2.0: missing values, <code>fmt()</code> receiving <code>None</code>, escaping per method, <code>fmt_url</code> attribute injection, <code>fmt_markdown</code> raw HTML, locales</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in great-tables/.</footer>
+</body>
+</html>

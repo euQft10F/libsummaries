@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Great Tables 1.2 guide (Python, HTML output)</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html" aria-current="page">Index</a><a href="building-tables.html">Building</a><a href="formatting-values.html">Formatting</a><a href="styling.html">Styling</a><a href="html-output.html">HTML output</a><a href="interactive-tables.html">Interactive</a><a href="exporting-and-testing.html">Export & Test</a><a href="upgrading.html">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="great-tables-1-2-guide-python-html-output">Great Tables 1.2 guide (Python, HTML output)</h1>
+<p>Read this file, then <strong>only</strong> the file(s) your task needs. Versions checked 2026-12-07.</p>
+<h2 id="target-versions">Target versions</h2>
+<table>
+<thead>
+<tr>
+<th>Package</th>
+<th>Version</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>great_tables</code></td>
+<td>1.2.0 (PyPI, 2026-11-20; Python &gt;= 3.10, tested to 3.14)</td>
+</tr>
+<tr>
+<td><code>polars</code> / <code>pandas</code> / <code>pyarrow</code></td>
+<td>2.2.0 / 3.1.2 / 26.0.1 (none is a dependency: install the one you use)</td>
+</tr>
+<tr>
+<td><code>css-inline</code></td>
+<td>0.20.x (<code>great_tables[extra]</code>; only for <code>inline_css=True</code>)</td>
+</tr>
+<tr>
+<td><code>nokap</code></td>
+<td>dependency of <code>great_tables</code>; drives Chrome for <code>gtsave()</code> images and PDF</td>
+</tr>
+<tr>
+<td><code>gridwell</code></td>
+<td>0.1.0 (<code>great_tables[gridwell]</code>; only for SVG/DOCX/XLSX/PPTX/RTF/Typst)</td>
+</tr>
+</tbody>
+</table>
+<p>Check the project's lock file first. If it pins an older <code>great_tables</code>, follow it and say so; APIs here carry a <code>[x.y]</code> tag with the version that added or changed them. 1.0 changed HTML escaping and 1.2 changed <code>opt_interactive()</code> (<a href="upgrading.html">upgrading.md</a>). Do not upgrade unasked.</p>
+<h2 id="always">Always</h2>
+<ol>
+<li>Build with method chains on <code>GT(df)</code>: every method returns a <strong>new</strong> <code>GT</code>; the original is unchanged. Reassign or chain, never call for side effects.</li>
+<li>Pass a Polars, pandas or PyArrow table. Lists, dicts and Polars <code>LazyFrame</code>s raise <code>NotImplementedError</code> (collect first). The pandas index is not shown: <code>reset_index()</code> if it matters.</li>
+<li>Put the column that names each row in the stub (<code>rowname_col=</code>), groups in <code>groupname_col=</code>. It makes <code>&lt;th scope=&quot;row&quot;&gt;</code> headers and enables summary rows.</li>
+<li>Format every displayed numeric/date column with a <code>fmt_*()</code> method, and call <code>sub_missing()</code>. Unformatted cells print Python's <code>str()</code>, and missing values print <code>None</code>/<code>NaN</code>, formatted or not.</li>
+<li>Give every table an explicit id (<code>GT(df, id=&quot;sales-q1&quot;)</code>) when its HTML goes into a page, email, file or test. Without one the id is random <strong>on every render</strong>, and header ids (<code>title</code>, column names) are unprefixed and collide between tables.</li>
+<li>Get HTML with <code>gt.as_raw_html()</code> (fragment) or <code>gt.write_raw_html(path, make_page=True)</code> (file). Never use <code>str(gt)</code>: it is the debug repr.</li>
+<li>Unformatted body cells and plain-string labels are HTML-escaped [1.0]. Anything passed through <code>fmt()</code>, <code>fmt_passthrough(escape=False)</code>, <code>fmt_markdown()</code> or <code>html()</code> is <strong>trusted</strong>: never route user data there unescaped.</li>
+<li>Style with <code>tab_style()</code>/<code>tab_options()</code>/<code>opt_*()</code>; reach for <code>opt_css()</code> only for what those can't do, and scope its selectors with the table id.</li>
+<li>Email: <code>as_raw_html(inline_css=True)</code> (needs <code>css-inline</code>) and no interactivity.</li>
+<li>Several interactive tables on one page: the runtime once (<code>great_tables.web.runtime_tags()</code>), each table as <code>as_raw_html(runtime=&quot;none&quot;)</code>.</li>
+<li>Prefer Polars expressions (<code>pl.col(&quot;x&quot;) &gt; 0</code>) and <code>polars.selectors</code> for <code>rows=</code>/<code>columns=</code>; with pandas use callables (<code>rows=lambda d: d[&quot;x&quot;] &gt; 0</code>).</li>
+<li>Before finishing, render the table (<code>as_raw_html()</code>) in a test or script, and look at it in a browser or with <code>gtsave()</code> when the look matters.</li>
+</ol>
+<h2 id="task-file">Task -&gt; file</h2>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Read</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Creating a table: data input, header, stub, row groups, spanners, column labels, footnotes, source notes, summary rows, column/row selection</td>
+<td><a href="building-tables.html">building-tables.md</a></td>
+</tr>
+<tr>
+<td>Number/date/currency/percent formatting, locales, missing values, <code>sub_*</code>, text transforms, Markdown/HTML in cells, escaping, images, icons, flags, nanoplots</td>
+<td><a href="formatting-values.html">formatting-values.md</a></td>
+</tr>
+<tr>
+<td><code>tab_style</code>, <code>loc</code>/<code>style</code>, conditional styles, <code>data_color</code>, <code>tab_options</code>, <code>opt_*</code> themes, fonts, custom CSS</td>
+<td><a href="styling.html">styling.md</a></td>
+</tr>
+<tr>
+<td>HTML strings and files, embedding in Flask/Django/FastHTML/Jinja, email, several tables per page, CSS scoping and overrides, CSP, accessibility, notebooks, Quarto</td>
+<td><a href="html-output.html">html-output.md</a></td>
+</tr>
+<tr>
+<td>Sorting/search/paging in the browser: <code>opt_interactive()</code>, <code>GTI</code>, the JS runtime, Shiny/Streamlit/marimo/Panel/Solara</td>
+<td><a href="interactive-tables.html">interactive-tables.md</a></td>
+</tr>
+<tr>
+<td>PNG/PDF images, LaTeX, Word/Excel/SVG via gridwell, testing rendered HTML, type checking</td>
+<td><a href="exporting-and-testing.html">exporting-and-testing.md</a></td>
+</tr>
+<tr>
+<td>Upgrading from 0.x/1.0/1.1, deprecated APIs</td>
+<td><a href="upgrading.html">upgrading.md</a></td>
+</tr>
+</tbody>
+</table>
+</main>
+<footer>Generated from the Markdown sources in great-tables/.</footer>
+</body>
+</html>

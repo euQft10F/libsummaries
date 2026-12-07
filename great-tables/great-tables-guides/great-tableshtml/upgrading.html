@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Upgrading to 1.2 and behaviour changes since 0.x</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="building-tables.html">Building</a><a href="formatting-values.html">Formatting</a><a href="styling.html">Styling</a><a href="html-output.html">HTML output</a><a href="interactive-tables.html">Interactive</a><a href="exporting-and-testing.html">Export & Test</a><a href="upgrading.html" aria-current="page">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="upgrading-to-1-2-and-behaviour-changes-since-0-x">Upgrading to 1.2 and behaviour changes since 0.x</h1>
+<p>Read when: a project is on <code>great_tables</code> &lt; 1.2, output changed after an upgrade, or code here doesn't match the installed version.</p>
+<h2 id="rules">Rules</h2>
+<ul>
+<li>Check the installed version first (<code>pip show great_tables</code> or the lock file). Features tagged <code>[x.y]</code> in this guide need at least that version.</li>
+<li>Re-render and eyeball tables after any upgrade: several releases changed default output (escaping, colours, footer order, interactive engine) without API changes.</li>
+<li>Snapshot tests of full HTML will churn on every release; regenerate them deliberately and review the diff.</li>
+<li>Don't install from <code>main</code>: it is far ahead of 1.2.0 (hundreds of commits, including fixes listed in <a href="open-questions.html">open-questions.md</a>) and its docs describe unreleased features (for example a dark-mode guide).</li>
+</ul>
+<h2 id="release-timeline">Release timeline</h2>
+<table>
+<thead>
+<tr>
+<th>Version</th>
+<th>Date</th>
+<th>Headline</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0.22.0</td>
+<td>2026-06-11</td>
+<td><code>gtsave()</code> via <code>nokap</code>; <code>GT.save()</code> deprecated</td>
+</tr>
+<tr>
+<td>0.24.0</td>
+<td>2026-08-24</td>
+<td>last 0.x</td>
+</tr>
+<tr>
+<td>1.0.0</td>
+<td>2026-09-25</td>
+<td>HTML escaping; new formatters; <code>tab_style_body</code></td>
+</tr>
+<tr>
+<td>1.1.0</td>
+<td>2026-10-15</td>
+<td>accessibility markup; <code>data_color</code> rework; hierarchical stub</td>
+</tr>
+<tr>
+<td>1.2.0</td>
+<td>2026-11-20</td>
+<td><code>GTI</code> and new interactive engine; gridwell formats; web helpers; htmltools dropped</td>
+</tr>
+</tbody>
+</table>
+<h2 id="1-0-0-breaking-for-html-output">1.0.0: breaking for HTML output</h2>
+<ul>
+<li><strong>Escaping.</strong> Unformatted body cells, plain-string labels, titles, subtitles, footnotes, source notes, group and summary labels are now HTML-escaped. Code that relied on raw HTML strings in data or labels now shows the tags as text. Fix: wrap labels in <code>html(&quot;…&quot;)</code>/<code>md(&quot;…&quot;)</code>; for cells, use <code>fmt_passthrough(columns, escape=False)</code> or <code>fmt(lambda v: html(v).to_html(), columns)</code>, <strong>only</strong> for trusted content.</li>
+<li><code>tab_spanner()</code> with no matching columns is a no-op (was an error).</li>
+<li>Added: <code>fmt_url</code>, <code>fmt_email</code>, <code>fmt_index</code>, <code>fmt_chem</code>, <code>fmt_fraction</code>, <code>tab_style_body</code>, <code>opt_footnote_spec</code>/<code>opt_footnote_order</code>, <code>data.load_dataset()</code>.</li>
+<li>Locale names accepted in any case; option-name matching by prefix.</li>
+</ul>
+<h2 id="1-1-0-output-changes">1.1.0: output changes</h2>
+<ul>
+<li>Header cells get ids, body cells <code>headers=&quot;&quot;</code>, stub cells <code>scope=&quot;row&quot;</code>/<code>&quot;rowgroup&quot;</code>, the table <code>aria-labelledby</code> its title. With <code>GT(id=…)</code>, ids are prefixed by it. CSS or JS that selected <code>#title</code>, <code>#subtitle</code> or <code>#&lt;column&gt;</code> breaks when an id is set: select by class (<code>.gt_title</code>) or by the new prefixed id.</li>
+<li><code>data_color()</code>: palettes interpolate in CIELAB (colours shift slightly), new <code>midpoint=</code>, <code>fn=</code>, <code>direction=&quot;row&quot;</code>, <code>contrast_algo=&quot;apca&quot;</code> default (text colour on fills may flip), alpha applied to gradients, scaling fixes. Expect colour snapshot diffs.</li>
+<li>Stub and row-group columns are excluded from <code>columns=</code> selections; target them with <code>loc.stub()</code>. New <code>stub(n)</code> selectors.</li>
+<li>Hierarchical stub (<code>rowname_col=[...]</code>), <code>cols_align_decimal()</code>, <code>min_sep_threshold=</code> and locale minimum grouping (e.g. <code>es</code> doesn't group 4-digit numbers).</li>
+<li>Accessible images/nanoplots/flags/icons (<code>alt=</code>).</li>
+<li>Many formatter fixes: negative rounding away from zero, NaN/inf handling, values rounding to zero shown unsigned, week-based <code>year_week</code>.</li>
+<li>Deprecated: datasets <code>islands</code>, <code>airquality</code>; <code>output_gt(placeholder=)</code> in <code>great_tables.shiny</code>.</li>
+</ul>
+<h2 id="1-2-0-interactive-exports-dependencies">1.2.0: interactive, exports, dependencies</h2>
+<ul>
+<li><code>opt_interactive()</code> renders with the new GTI engine (<code>&lt;gt-table&gt;</code> element + bundled runtime). Arguments are unchanged, but the HTML, look and pager differ from 1.1; the runtime (~260 KB) is inlined per table unless <code>as_raw_html(runtime=&quot;none&quot;)</code> with <code>great_tables.web.runtime_tags()</code>.</li>
+<li>New <code>GTI</code> class (<code>from great_tables import GTI</code>), <code>great_tables.web</code> (<code>runtime_tags</code>, <code>write_runtime</code>), adapters <code>great_tables.marimo</code>/<code>.streamlit</code>/<code>.panel</code>/<code>.solara</code>, Shiny <code>update_gti()</code>.</li>
+<li><code>inline_css=True</code> on an interactive table warns and is ignored; <code>write_raw_html(runtime=)</code> added; <code>GT.__ft__</code> for FastHTML.</li>
+<li><code>gtsave()</code> writes <code>.svg</code>, <code>.docx</code>, <code>.xlsx</code>, <code>.pptx</code>, <code>.rtf</code>, <code>.typ</code> with <code>great_tables[gridwell]</code>; <code>as_gridwell()</code> (experimental).</li>
+<li><strong><code>htmltools</code> and <code>faicons</code> are no longer dependencies</strong> (internal HTML helpers and bundled icon data replace them). Code that imported either only because GT pulled it in must depend on it explicitly (Shiny still depends on <code>htmltools</code>).</li>
+<li>Default CSS element rules (<code>table</code>, <code>thead</code>, <code>tr</code>, <code>p</code>, …) are scoped to the table id; previously some could affect the page.</li>
+<li>Footer: footnotes now come before source notes. No footnote marks for a missing title, subtitle or spanner.</li>
+<li>PyArrow tables no longer warn as experimental; many PyArrow/pandas dtype fixes.</li>
+</ul>
+<h2 id="deprecated-apis-and-replacements">Deprecated APIs and replacements</h2>
+<table>
+<thead>
+<tr>
+<th>Deprecated</th>
+<th>Replacement</th>
+<th>Status in 1.2.0</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GT.save(file, scale=…, web_driver=…)</code></td>
+<td><code>GT.gtsave(file, zoom=…)</code></td>
+<td><code>FutureWarning</code>; removal planned mid-2027</td>
+</tr>
+<tr>
+<td><code>data.islands</code>, <code>data.airquality</code></td>
+<td>other bundled datasets</td>
+<td>deprecated</td>
+</tr>
+<tr>
+<td><code>output_gt(placeholder=…)</code> (Shiny)</td>
+<td>omit it</td>
+<td>deprecated</td>
+</tr>
+<tr>
+<td>raw HTML strings in cells/labels</td>
+<td><code>html()</code>, <code>md()</code>, <code>fmt_passthrough(escape=False)</code></td>
+<td>escaped since 1.0</td>
+</tr>
+</tbody>
+</table>
+<h2 id="upgrade-checklist">Upgrade checklist</h2>
+<ol>
+<li><code>pip install -U &quot;great_tables==1.2.*&quot;</code>; add <code>css-inline</code> if you use <code>inline_css=True</code>, <code>gridwell</code> for Office/SVG exports.</li>
+<li>Search for <code>.save(</code> and replace with <code>.gtsave(</code>.</li>
+<li>Search for HTML in data, <code>cols_label</code>, <code>tab_header</code>, <code>tab_source_note</code>, <code>tab_footnote</code> strings; wrap trusted markup in <code>html()</code>/<code>md()</code>.</li>
+<li>Search for CSS/JS selecting GT element ids; switch to classes.</li>
+<li>Pages with several <code>opt_interactive()</code> tables: move to <code>runtime_tags()</code> + <code>runtime=&quot;none&quot;</code>.</li>
+<li>Re-render, review, regenerate snapshots.</li>
+</ol>
+<h2 id="sources">Sources</h2>
+<ul>
+<li>Release PR titles: <code>git log --first-parent v0.24.0..v1.0.0</code>, <code>v1.0.0..v1.1.0</code>, <code>v1.1.0..v1.2.0</code> in <a class="ext" href="https://github.com/posit-dev/great-tables">https://github.com/posit-dev/great-tables</a></li>
+<li>Tag dates from the repository; <code>great_tables/_export.py</code> (deprecation message) and <code>pyproject.toml</code> at each tag</li>
+<li><a class="ext" href="https://pypi.org/project/great-tables/#history">https://pypi.org/project/great-tables/#history</a></li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in great-tables/.</footer>
+</body>
+</html>

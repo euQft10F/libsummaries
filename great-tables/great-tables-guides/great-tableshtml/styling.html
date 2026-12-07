@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Styling: cell styles, conditional styles, colour scales, themes, fonts</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="building-tables.html">Building</a><a href="formatting-values.html">Formatting</a><a href="styling.html" aria-current="page">Styling</a><a href="html-output.html">HTML output</a><a href="interactive-tables.html">Interactive</a><a href="exporting-and-testing.html">Export & Test</a><a href="upgrading.html">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="styling-cell-styles-conditional-styles-colour-scales-themes-fonts">Styling: cell styles, conditional styles, colour scales, themes, fonts</h1>
+<p>Read when: changing colours, fonts, borders, padding or alignment; highlighting cells by value; heatmaps; applying a house theme.</p>
+<h2 id="rules">Rules</h2>
+<ul>
+<li>Whole-table look: <code>tab_options()</code> and <code>opt_*()</code>. Specific cells or parts: <code>tab_style(style, locations)</code>. Value-driven: <code>tab_style_body()</code> or <code>data_color()</code>. Raw CSS (<code>opt_css</code>) last (<a href="html-output.html">html-output.md</a>).</li>
+<li><code>tab_style</code> writes inline <code>style=&quot;&quot;</code> on the targeted cells, so it travels into <code>inline_css</code>, interactive tables (styles follow rows when sorted) and images.</li>
+<li>Pair colour with another cue (bold, a symbol, the value itself) and prefer colour-blind-safe palettes (<code>&quot;viridis&quot;</code>, <code>&quot;cividis&quot;</code>).</li>
+<li>Don't fight the defaults cell by cell: set a theme (<code>opt_stylize</code>) or one <code>house_style</code> function, then target exceptions.</li>
+<li>CSS lengths are strings: <code>&quot;14px&quot;</code>, <code>&quot;90%&quot;</code>, <code>&quot;1em&quot;</code>; <code>px(14)</code> and <code>pct(90)</code> build them.</li>
+</ul>
+<h2 id="tab-style-with-style-and-loc"><code>tab_style</code> with <code>style.*</code> and <code>loc.*</code></h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span><span class="p">,</span> <span class="n">loc</span><span class="p">,</span> <span class="n">style</span>
+
+<span class="n">scores</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">(</span>
+    <span class="p">{</span>
+        <span class="s2">"team"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"Ada"</span><span class="p">,</span> <span class="s2">"Basil"</span><span class="p">,</span> <span class="s2">"Cleo"</span><span class="p">,</span> <span class="s2">"Dov"</span><span class="p">],</span>
+        <span class="s2">"score"</span><span class="p">:</span> <span class="p">[</span><span class="mf">97.0</span><span class="p">,</span> <span class="mf">64.5</span><span class="p">,</span> <span class="mf">81.0</span><span class="p">,</span> <span class="mf">45.0</span><span class="p">],</span>
+        <span class="s2">"delta"</span><span class="p">:</span> <span class="p">[</span><span class="mf">4.0</span><span class="p">,</span> <span class="o">-</span><span class="mf">3.5</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="o">-</span><span class="mf">9.0</span><span class="p">],</span>
+    <span class="p">}</span>
+<span class="p">)</span>
+
+<span class="n">table</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">GT</span><span class="p">(</span><span class="n">scores</span><span class="p">,</span> <span class="n">rowname_col</span><span class="o">=</span><span class="s2">"team"</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"scores"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">tab_header</span><span class="p">(</span><span class="n">title</span><span class="o">=</span><span class="s2">"Quarterly scores"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_number</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="p">[</span><span class="s2">"score"</span><span class="p">,</span> <span class="s2">"delta"</span><span class="p">],</span> <span class="n">decimals</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">force_sign</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">tab_style</span><span class="p">(</span>
+        <span class="n">style</span><span class="o">=</span><span class="p">[</span><span class="n">style</span><span class="o">.</span><span class="n">fill</span><span class="p">(</span><span class="n">color</span><span class="o">=</span><span class="s2">"#fdecea"</span><span class="p">),</span> <span class="n">style</span><span class="o">.</span><span class="n">text</span><span class="p">(</span><span class="n">color</span><span class="o">=</span><span class="s2">"#b3261e"</span><span class="p">,</span> <span class="n">weight</span><span class="o">=</span><span class="s2">"bold"</span><span class="p">)],</span>
+        <span class="n">locations</span><span class="o">=</span><span class="n">loc</span><span class="o">.</span><span class="n">body</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"delta"</span><span class="p">,</span> <span class="n">rows</span><span class="o">=</span><span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"delta"</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">),</span>
+    <span class="p">)</span>
+    <span class="o">.</span><span class="n">tab_style</span><span class="p">(</span><span class="n">style</span><span class="o">=</span><span class="n">style</span><span class="o">.</span><span class="n">text</span><span class="p">(</span><span class="n">weight</span><span class="o">=</span><span class="s2">"bold"</span><span class="p">),</span> <span class="n">locations</span><span class="o">=</span><span class="n">loc</span><span class="o">.</span><span class="n">column_labels</span><span class="p">())</span>
+    <span class="o">.</span><span class="n">tab_style</span><span class="p">(</span>
+        <span class="n">style</span><span class="o">=</span><span class="n">style</span><span class="o">.</span><span class="n">borders</span><span class="p">(</span><span class="n">sides</span><span class="o">=</span><span class="s2">"left"</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="s2">"#999999"</span><span class="p">,</span> <span class="n">weight</span><span class="o">=</span><span class="s2">"2px"</span><span class="p">),</span>
+        <span class="n">locations</span><span class="o">=</span><span class="n">loc</span><span class="o">.</span><span class="n">body</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"delta"</span><span class="p">),</span>
+    <span class="p">)</span>
+    <span class="o">.</span><span class="n">tab_style</span><span class="p">(</span><span class="n">style</span><span class="o">=</span><span class="n">style</span><span class="o">.</span><span class="n">text</span><span class="p">(</span><span class="n">align</span><span class="o">=</span><span class="s2">"left"</span><span class="p">,</span> <span class="n">size</span><span class="o">=</span><span class="s2">"1.4em"</span><span class="p">),</span> <span class="n">locations</span><span class="o">=</span><span class="n">loc</span><span class="o">.</span><span class="n">title</span><span class="p">())</span>
+<span class="p">)</span></code></pre></figure>
+<table>
+<thead>
+<tr>
+<th>Style</th>
+<th>Arguments</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>style.fill(color)</code></td>
+<td>background</td>
+</tr>
+<tr>
+<td><code>style.text(color, font, size, align, v_align, style, weight, stretch, decorate, transform, whitespace)</code></td>
+<td>text; <code>font</code> may be a <code>google_font()</code></td>
+</tr>
+<tr>
+<td><code>style.borders(sides=&quot;all&quot; or &quot;top&quot;/&quot;bottom&quot;/&quot;left&quot;/&quot;right&quot; or a list, color=&quot;#000000&quot;, style=&quot;solid&quot;, weight=&quot;1px&quot;)</code></td>
+<td>borders</td>
+</tr>
+<tr>
+<td><code>style.css(rule)</code></td>
+<td>any declaration(s), e.g. <code>style.css(&quot;max-width: 20ch; white-space: normal;&quot;)</code></td>
+</tr>
+</tbody>
+</table>
+<p>Pass a list of styles to apply several. Locations: <a href="building-tables.html">building-tables.md</a> (<code>loc.*</code>). Several <code>locations</code> can be given as a list.</p>
+<h3 id="per-row-values-from-columns">Per-row values from columns</h3>
+<p>Style arguments accept a column: <code>style.fill(color=from_column(&quot;colour_col&quot;))</code>, or a Polars expression evaluated per row:</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span><span class="p">,</span> <span class="n">loc</span><span class="p">,</span> <span class="n">style</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"task"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"build"</span><span class="p">,</span> <span class="s2">"test"</span><span class="p">,</span> <span class="s2">"deploy"</span><span class="p">],</span> <span class="s2">"status"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"ok"</span><span class="p">,</span> <span class="s2">"fail"</span><span class="p">,</span> <span class="s2">"ok"</span><span class="p">]})</span>
+
+<span class="n">table</span> <span class="o">=</span> <span class="n">GT</span><span class="p">(</span><span class="n">df</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"ci"</span><span class="p">)</span><span class="o">.</span><span class="n">tab_style</span><span class="p">(</span>
+    <span class="n">style</span><span class="o">=</span><span class="n">style</span><span class="o">.</span><span class="n">fill</span><span class="p">(</span><span class="n">color</span><span class="o">=</span><span class="n">pl</span><span class="o">.</span><span class="n">when</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"status"</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"ok"</span><span class="p">)</span><span class="o">.</span><span class="n">then</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">lit</span><span class="p">(</span><span class="s2">"#e6f4ea"</span><span class="p">))</span><span class="o">.</span><span class="n">otherwise</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">lit</span><span class="p">(</span><span class="s2">"#fdecea"</span><span class="p">))),</span>
+    <span class="n">locations</span><span class="o">=</span><span class="n">loc</span><span class="o">.</span><span class="n">body</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"status"</span><span class="p">),</span>
+<span class="p">)</span></code></pre></figure>
+<p>Use <code>cols_hide()</code> on helper columns you only use for styling.</p>
+<h2 id="tab-style-body-style-by-value-any-backend"><code>tab_style_body</code>: style by value, any backend</h2>
+<p><code>tab_style_body(style, columns=None, rows=None, values=None, pattern=None, fn=None, targets=&quot;cell&quot; | &quot;row&quot; | &quot;column&quot;, extents=&quot;body&quot;)</code> [1.0]. <code>fn</code> gets each raw value (missing values arrive as <code>None</code> [1.2]):</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span><span class="p">,</span> <span class="n">style</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"name"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"a"</span><span class="p">,</span> <span class="s2">"b"</span><span class="p">,</span> <span class="s2">"c"</span><span class="p">],</span> <span class="s2">"balance"</span><span class="p">:</span> <span class="p">[</span><span class="mf">120.0</span><span class="p">,</span> <span class="o">-</span><span class="mf">35.5</span><span class="p">,</span> <span class="kc">None</span><span class="p">]})</span>
+
+<span class="n">table</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">GT</span><span class="p">(</span><span class="n">df</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"balances"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_currency</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"balance"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">sub_missing</span><span class="p">()</span>
+    <span class="o">.</span><span class="n">tab_style_body</span><span class="p">(</span>
+        <span class="n">style</span><span class="o">=</span><span class="n">style</span><span class="o">.</span><span class="n">text</span><span class="p">(</span><span class="n">color</span><span class="o">=</span><span class="s2">"#b3261e"</span><span class="p">,</span> <span class="n">weight</span><span class="o">=</span><span class="s2">"bold"</span><span class="p">),</span>
+        <span class="n">columns</span><span class="o">=</span><span class="s2">"balance"</span><span class="p">,</span>
+        <span class="n">fn</span><span class="o">=</span><span class="k">lambda</span> <span class="n">v</span><span class="p">:</span> <span class="n">v</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">v</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">,</span>
+        <span class="n">targets</span><span class="o">=</span><span class="s2">"row"</span><span class="p">,</span>
+    <span class="p">)</span>
+<span class="p">)</span></code></pre></figure>
+<h2 id="data-color-colour-scales"><code>data_color</code>: colour scales</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span>
+
+<span class="n">change</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"city"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"Oslo"</span><span class="p">,</span> <span class="s2">"Lima"</span><span class="p">,</span> <span class="s2">"Pune"</span><span class="p">,</span> <span class="s2">"Kyiv"</span><span class="p">],</span> <span class="s2">"pct"</span><span class="p">:</span> <span class="p">[</span><span class="o">-</span><span class="mf">0.12</span><span class="p">,</span> <span class="mf">0.03</span><span class="p">,</span> <span class="mf">0.27</span><span class="p">,</span> <span class="o">-</span><span class="mf">0.01</span><span class="p">]})</span>
+
+<span class="n">table</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">GT</span><span class="p">(</span><span class="n">change</span><span class="p">,</span> <span class="n">rowname_col</span><span class="o">=</span><span class="s2">"city"</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"change"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_percent</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"pct"</span><span class="p">,</span> <span class="n">decimals</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">data_color</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"pct"</span><span class="p">,</span> <span class="n">palette</span><span class="o">=</span><span class="p">[</span><span class="s2">"#b2182b"</span><span class="p">,</span> <span class="s2">"#f7f7f7"</span><span class="p">,</span> <span class="s2">"#2166ac"</span><span class="p">],</span> <span class="n">midpoint</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">na_color</span><span class="o">=</span><span class="s2">"#eeeeee"</span><span class="p">)</span>
+<span class="p">)</span></code></pre></figure>
+<ul>
+<li><code>palette</code>: list of colours, or a ColorBrewer/viridis name (<code>&quot;Blues&quot;</code>, <code>&quot;RdBu&quot;</code>, <code>&quot;viridis&quot;</code>, <code>&quot;cividis&quot;</code>, …). Interpolated in CIELAB [1.1].</li>
+<li><code>domain=[lo, hi]</code> fixes the scale (shared across columns, stable across data refreshes); otherwise each column is scaled to its own min/max. <code>truncate=True</code> clamps values outside the domain to the end colours. <code>reverse=True</code> flips.</li>
+<li><code>midpoint=0</code> centres a diverging palette [1.1]; <code>direction=&quot;row&quot;</code> scales across columns within each row [1.1].</li>
+<li><code>autocolor_text=True</code> (default) picks black or white text by contrast (<code>contrast_algo=&quot;apca&quot;</code> default, or <code>&quot;wcag&quot;</code>).</li>
+<li>Text columns map to distinct colours per level (factor); ordered categoricals follow their order.</li>
+<li>Custom mapping: <code>fn=col_numeric(palette, domain)</code>, <code>col_bin(palette, bins=[…])</code>, <code>col_factor(palette, domain)</code> [1.1] (or any function from a list of values to a list of colours).</li>
+</ul>
+<h2 id="whole-table-options">Whole-table options</h2>
+<p><code>tab_options(**kwargs)</code> has 160 options named <code>&lt;part&gt;_&lt;property&gt;</code>: <code>table_*</code>, <code>heading_*</code>, <code>column_labels_*</code>, <code>row_group_*</code>, <code>table_body_*</code>, <code>stub_*</code>, <code>data_row_*</code>, <code>summary_row_*</code>, <code>grand_summary_row_*</code>, <code>footnotes_*</code>, <code>source_notes_*</code>, <code>row_striping_*</code>, <code>container_*</code>. Most used:</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span>
+
+<span class="n">table</span> <span class="o">=</span> <span class="n">GT</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"a"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">]}),</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"opts"</span><span class="p">)</span><span class="o">.</span><span class="n">tab_options</span><span class="p">(</span>
+    <span class="n">table_font_size</span><span class="o">=</span><span class="s2">"14px"</span><span class="p">,</span>
+    <span class="n">table_width</span><span class="o">=</span><span class="s2">"100%"</span><span class="p">,</span>
+    <span class="n">heading_align</span><span class="o">=</span><span class="s2">"left"</span><span class="p">,</span>
+    <span class="n">heading_background_color</span><span class="o">=</span><span class="s2">"#0b3d91"</span><span class="p">,</span>
+    <span class="n">column_labels_font_weight</span><span class="o">=</span><span class="s2">"bold"</span><span class="p">,</span>
+    <span class="n">column_labels_background_color</span><span class="o">=</span><span class="s2">"#f2f4f7"</span><span class="p">,</span>
+    <span class="n">table_body_hlines_color</span><span class="o">=</span><span class="s2">"#e5e7eb"</span><span class="p">,</span>
+    <span class="n">data_row_padding</span><span class="o">=</span><span class="s2">"4px"</span><span class="p">,</span>
+    <span class="n">table_border_top_style</span><span class="o">=</span><span class="s2">"none"</span><span class="p">,</span>
+    <span class="n">row_striping_background_color</span><span class="o">=</span><span class="s2">"#fafafa"</span><span class="p">,</span>
+<span class="p">)</span></code></pre></figure>
+<ul>
+<li>A dark <code>heading_background_color</code> switches the title text to white automatically (<code>table_font_color_light</code> sets that colour).</li>
+<li><code>column_labels_hidden=True</code> hides the label row; <code>row_group_as_column=True</code> moves group labels into a column.</li>
+</ul>
+<h2 id="shortcuts-opt">Shortcuts (<code>opt_*</code>)</h2>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>opt_stylize(style=1..6, color=&quot;blue&quot; or &quot;cyan&quot;/&quot;pink&quot;/&quot;green&quot;/&quot;red&quot;/&quot;gray&quot;, add_row_striping=True)</code></td>
+<td>premade theme</td>
+</tr>
+<tr>
+<td><code>opt_row_striping(True)</code></td>
+<td>zebra rows</td>
+</tr>
+<tr>
+<td><code>opt_align_table_header(&quot;left&quot;)</code></td>
+<td>title/subtitle alignment</td>
+</tr>
+<tr>
+<td><code>opt_all_caps(locations=…)</code></td>
+<td>uppercase, smaller labels (column labels, stub, row groups)</td>
+</tr>
+<tr>
+<td><code>opt_table_outline(style, width, color)</code></td>
+<td>outer border</td>
+</tr>
+<tr>
+<td><code>opt_horizontal_padding(scale)</code>, <code>opt_vertical_padding(scale)</code></td>
+<td>density (0–3)</td>
+</tr>
+<tr>
+<td><code>opt_table_font(font=None, stack=None, weight=None, style=None, add=True)</code></td>
+<td>fonts</td>
+</tr>
+<tr>
+<td><code>opt_footnote_marks(&quot;numbers&quot; or &quot;letters&quot;/&quot;LETTERS&quot;/&quot;standard&quot;/&quot;extended&quot; or a list)</code>, <code>opt_footnote_spec</code>, <code>opt_footnote_order</code> [1.0]</td>
+<td>footnote marks</td>
+</tr>
+<tr>
+<td><code>cols_label_rotate(columns, dir=&quot;sideways-lr&quot;)</code></td>
+<td>vertical labels</td>
+</tr>
+</tbody>
+</table>
+<p>Later <code>opt_*</code>/<code>tab_options</code> calls override earlier ones for the same options; options a theme doesn't touch are kept.</p>
+<h2 id="fonts">Fonts</h2>
+<ul>
+<li><code>opt_table_font(stack=&quot;system-ui&quot;)</code> uses a modern-font-stacks list; names: <code>system-ui</code>, <code>transitional</code>, <code>old-style</code>, <code>humanist</code>, <code>geometric-humanist</code>, <code>classical-humanist</code>, <code>neo-grotesque</code>, <code>monospace-slab-serif</code>, <code>monospace-code</code>, <code>industrial</code>, <code>rounded-sans</code>, <code>slab-serif</code>, <code>antique</code>, <code>didone</code>, <code>handwritten</code>. No downloads; safe for email and CSP.</li>
+<li><code>opt_table_font(font=google_font(&quot;IBM Plex Sans&quot;))</code> adds an <code>@import</code> of Google Fonts in the table's <code>&lt;style&gt;</code> (network, CSP, privacy implications; dropped by <code>inline_css</code>).</li>
+<li><code>font=[&quot;Inter&quot;, &quot;Arial&quot;, &quot;sans-serif&quot;]</code> prepends names to the current stack (<code>add=False</code> replaces it).</li>
+<li>For one part: <code>style.text(font=…)</code> in <code>tab_style</code>.</li>
+</ul>
+<h2 id="sources">Sources</h2>
+<ul>
+<li><a class="ext" href="https://posit-dev.github.io/great-tables/reference/">https://posit-dev.github.io/great-tables/reference/</a> (tab_style, style.<em>, tab_style_body, data_color, col_numeric, tab_options, opt_</em>)</li>
+<li>User Guide &quot;Styling the Table Body&quot;, &quot;Styling the Whole Table&quot;, &quot;Colorizing with Data&quot;, &quot;Table Theme Options&quot;, &quot;Premade Themes&quot; (repo tag <code>v1.2.0</code>)</li>
+<li>Local check with great_tables 1.2.0: per-row styles from columns and expressions, <code>tab_style_body(fn)</code>, <code>data_color(midpoint, fn=col_bin)</code>, Google font <code>@import</code></li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in great-tables/.</footer>
+</body>
+</html>

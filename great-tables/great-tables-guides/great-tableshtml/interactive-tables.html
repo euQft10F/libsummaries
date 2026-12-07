@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interactive tables: opt_interactive(), GTI, the JS runtime</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="building-tables.html">Building</a><a href="formatting-values.html">Formatting</a><a href="styling.html">Styling</a><a href="html-output.html">HTML output</a><a href="interactive-tables.html" aria-current="page">Interactive</a><a href="exporting-and-testing.html">Export & Test</a><a href="upgrading.html">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="interactive-tables-opt-interactive-gti-the-js-runtime">Interactive tables: <code>opt_interactive()</code>, <code>GTI</code>, the JS runtime</h1>
+<p>Read when: readers should sort, search, filter, page or select rows in the browser; several interactive tables on a page; Flask/Django/FastHTML pages with interactive tables; Shiny, Streamlit, marimo, Panel, Solara or Jupyter widgets.</p>
+<h2 id="rules">Rules</h2>
+<ul>
+<li>Two entry points, one engine (the <code>&lt;gt-table&gt;</code> custom element, since 1.2): <code>GT(...).opt_interactive(...)</code> for a published table readers can browse; <code>GTI(...)</code> (a <code>GT</code> subclass with <code>i_*</code> methods) for a table that is a tool (filters per column, saved views, export, selection, linked tables).</li>
+<li>The table's own HTML is still the static GT table, inside <code>&lt;gt-table&gt;</code>; it reads fine before or without JavaScript.</li>
+<li>Every row is in the HTML (unless rows stay in Python with <code>i_scale()</code> in a widget or Shiny). Warnings fire above 3,000 rows, 10 MB of HTML, or 1,000 rows shown at once; filter or aggregate first, keep pagination on.</li>
+<li>Each <code>as_raw_html()</code> of an interactive table inlines the runtime (~260 KB of JS+CSS). One table per page: fine. Several, or a site: <code>runtime_tags()</code> once + <code>as_raw_html(runtime=&quot;none&quot;)</code> per table.</li>
+<li>Not for email, images, PDF or LaTeX. <code>GTI.gtsave()</code>, <code>.save()</code>, <code>.as_latex()</code> raise <code>TypeError</code>; <code>inline_css=True</code> is ignored with a warning. Use <code>opt_interactive(active=False)</code> or a plain <code>GT</code> there.</li>
+<li><code>data_color()</code>, <code>tab_style()</code> and formats are computed on the full data and travel with rows when sorted or filtered.</li>
+<li>Sorting uses raw values, not formatted text; rows sort within their row groups.</li>
+</ul>
+<h2 id="opt-interactive"><code>opt_interactive()</code></h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span><span class="p">,</span> <span class="n">data</span>
+
+<span class="n">cars</span> <span class="o">=</span> <span class="n">data</span><span class="o">.</span><span class="n">pl</span><span class="o">.</span><span class="n">gtcars</span><span class="o">.</span><span class="n">select</span><span class="p">([</span><span class="s2">"mfr"</span><span class="p">,</span> <span class="s2">"model"</span><span class="p">,</span> <span class="s2">"year"</span><span class="p">,</span> <span class="s2">"hp"</span><span class="p">,</span> <span class="s2">"msrp"</span><span class="p">])</span>
+
+<span class="n">table</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">GT</span><span class="p">(</span><span class="n">cars</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"cars"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">cols_label</span><span class="p">(</span><span class="n">mfr</span><span class="o">=</span><span class="s2">"Make"</span><span class="p">,</span> <span class="n">model</span><span class="o">=</span><span class="s2">"Model"</span><span class="p">,</span> <span class="n">year</span><span class="o">=</span><span class="s2">"Year"</span><span class="p">,</span> <span class="n">hp</span><span class="o">=</span><span class="s2">"HP"</span><span class="p">,</span> <span class="n">msrp</span><span class="o">=</span><span class="s2">"MSRP"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_integer</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="p">[</span><span class="s2">"year"</span><span class="p">,</span> <span class="s2">"hp"</span><span class="p">],</span> <span class="n">use_seps</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_currency</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"msrp"</span><span class="p">,</span> <span class="n">decimals</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">opt_interactive</span><span class="p">(</span>
+        <span class="n">use_search</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+        <span class="n">use_filters</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+        <span class="n">use_page_size_select</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+        <span class="n">page_size_default</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span>
+        <span class="n">page_size_values</span><span class="o">=</span><span class="p">[</span><span class="mi">10</span><span class="p">,</span> <span class="mi">25</span><span class="p">,</span> <span class="mi">50</span><span class="p">],</span>
+        <span class="n">pagination_type</span><span class="o">=</span><span class="s2">"numbers"</span><span class="p">,</span>   <span class="c1"># "simple" | "full" | "jump"</span>
+    <span class="p">)</span>
+<span class="p">)</span>
+<span class="n">html</span> <span class="o">=</span> <span class="n">table</span><span class="o">.</span><span class="n">as_raw_html</span><span class="p">()</span></code></pre></figure>
+<p>Arguments (defaults): <code>active=True</code>, <code>use_pagination=True</code>, <code>use_pagination_info=True</code>, <code>use_sorting=True</code>, <code>use_search=False</code>, <code>use_filters=False</code>, <code>use_resizers=False</code>, <code>use_highlight=False</code>, <code>use_compact_mode=False</code>, <code>use_text_wrapping=True</code>, <code>use_page_size_select=False</code>, <code>page_size_default=10</code>, <code>page_size_values=None</code>, <code>pagination_type=&quot;numbers&quot;</code>, <code>height=&quot;auto&quot;</code> (a number or CSS length scrolls the body with sticky labels; pair with <code>use_pagination=False</code>), <code>selection_mode=None</code> (<code>&quot;single&quot;</code>/<code>&quot;multiple&quot;</code>). Same options as R gt's <code>opt_interactive()</code>; also settable as <code>tab_options(ihtml_*)</code>.</p>
+<h2 id="gti"><code>GTI</code></h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GTI</span><span class="p">,</span> <span class="n">data</span>
+
+<span class="n">cars</span> <span class="o">=</span> <span class="n">data</span><span class="o">.</span><span class="n">pl</span><span class="o">.</span><span class="n">gtcars</span><span class="o">.</span><span class="n">select</span><span class="p">([</span><span class="s2">"mfr"</span><span class="p">,</span> <span class="s2">"model"</span><span class="p">,</span> <span class="s2">"year"</span><span class="p">,</span> <span class="s2">"hp"</span><span class="p">,</span> <span class="s2">"msrp"</span><span class="p">])</span>
+
+<span class="n">table</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">GTI</span><span class="p">(</span><span class="n">cars</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"explore-cars"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">cols_label</span><span class="p">(</span><span class="n">mfr</span><span class="o">=</span><span class="s2">"Make"</span><span class="p">,</span> <span class="n">model</span><span class="o">=</span><span class="s2">"Model"</span><span class="p">,</span> <span class="n">year</span><span class="o">=</span><span class="s2">"Year"</span><span class="p">,</span> <span class="n">hp</span><span class="o">=</span><span class="s2">"HP"</span><span class="p">,</span> <span class="n">msrp</span><span class="o">=</span><span class="s2">"MSRP"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_integer</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="p">[</span><span class="s2">"year"</span><span class="p">,</span> <span class="s2">"hp"</span><span class="p">],</span> <span class="n">use_seps</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_currency</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"msrp"</span><span class="p">,</span> <span class="n">decimals</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">i_cols_filter</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"mfr"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="s2">"facet"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">i_cols_filter</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="p">[</span><span class="s2">"hp"</span><span class="p">,</span> <span class="s2">"msrp"</span><span class="p">])</span>           <span class="c1"># type="auto": range for numbers</span>
+    <span class="o">.</span><span class="n">i_view</span><span class="p">(</span><span class="nb">filter</span><span class="o">=</span><span class="s1">'hp &gt;= 500'</span><span class="p">,</span> <span class="n">sort</span><span class="o">=</span><span class="s2">"-hp"</span><span class="p">)</span>           <span class="c1"># initial view; query text or dict</span>
+    <span class="o">.</span><span class="n">i_pagination</span><span class="p">(</span><span class="n">page_size</span><span class="o">=</span><span class="mi">25</span><span class="p">,</span> <span class="n">page_sizes</span><span class="o">=</span><span class="p">[</span><span class="mi">25</span><span class="p">,</span> <span class="mi">50</span><span class="p">,</span> <span class="mi">100</span><span class="p">])</span>
+    <span class="o">.</span><span class="n">i_export</span><span class="p">([</span><span class="s2">"csv"</span><span class="p">,</span> <span class="s2">"clipboard"</span><span class="p">],</span> <span class="n">filename</span><span class="o">=</span><span class="s2">"cars"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">i_view_state</span><span class="p">(</span><span class="n">url</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">storage</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>            <span class="c1"># keep the reader's view in the URL</span>
+<span class="p">)</span></code></pre></figure>
+<ul>
+<li><code>GTI(data, rowname_col, groupname_col, auto_align, id, locale, preset=&quot;report&quot; | &quot;explorer&quot;, order_by=None)</code>. Data may also be a Polars <code>LazyFrame</code>, DuckDB relation or Ibis table (collected when shown, or paged from Python with <code>i_scale()</code>).</li>
+<li><code>GTI.from_gt(gt_table)</code> converts an existing <code>GT</code> (keeps <code>opt_interactive</code> settings); also works on Polars <code>df.style</code>.</li>
+<li><code>preset=&quot;explorer&quot;</code>: every column filterable/profiled/hideable, compact monospaced rows, CSV export; good for looking through data, not for publishing.</li>
+<li>Defaults: sorting, search and column resizing on; 10-row pages with a page-size picker (10/25/50/100); no filters, selection or export.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>i_sorting(enabled)</code>, <code>i_search(enabled)</code>, <code>i_resizing(enabled)</code></td>
+<td>table-wide switches</td>
+</tr>
+<tr>
+<td><code>i_pagination(enabled, page_size=10, page_sizes=(10, 25, 50, 100), info=True)</code></td>
+<td>paging</td>
+</tr>
+<tr>
+<td><code>i_scroll(height)</code></td>
+<td>scrolling body, sticky labels, drag handle</td>
+</tr>
+<tr>
+<td><code>i_selection(&quot;single&quot; or &quot;multiple&quot; or None)</code></td>
+<td>row selection</td>
+</tr>
+<tr>
+<td><code>i_cols_filter(columns, type=&quot;auto&quot; or &quot;text&quot;/&quot;facet&quot;/&quot;range&quot;/&quot;date&quot;/&quot;bool&quot;)</code></td>
+<td>per-column filters</td>
+</tr>
+<tr>
+<td><code>i_cols_controls(columns, sortable, searchable, resizable, hideable, reorderable, groupable, display, data_color)</code></td>
+<td>per-column permissions (<code>display=False</code>: query-only column; <code>data_color=&quot;recompute&quot;</code> recolours from rows kept)</td>
+</tr>
+<tr>
+<td><code>i_cols_pin(columns, side=&quot;left&quot;)</code>, <code>i_cols_priority(columns, priority)</code></td>
+<td>wide tables; which columns drop first in narrow containers</td>
+</tr>
+<tr>
+<td><code>i_cols_profile(columns, plot=&quot;auto&quot;)</code></td>
+<td>mini distribution plots under labels</td>
+</tr>
+<tr>
+<td><code>i_responsive(mode=&quot;auto&quot;, stack_below=420)</code></td>
+<td>collapse to cards in narrow containers</td>
+</tr>
+<tr>
+<td><code>i_display(highlight, compact, wrap, monospace, parts)</code>, <code>i_inspect(...)</code></td>
+<td>look; row numbers/dtypes/status line</td>
+</tr>
+<tr>
+<td><code>i_view(filter, sort, hidden, group_by)</code></td>
+<td>initial view</td>
+</tr>
+<tr>
+<td><code>i_view_state(url=True, storage=False, undo=True)</code></td>
+<td>persist the reader's view; undo/redo</td>
+</tr>
+<tr>
+<td><code>i_export(formats=(&quot;csv&quot;, &quot;clipboard&quot;), filename=None)</code></td>
+<td><code>&quot;csv&quot;</code>, <code>&quot;tsv&quot;</code>, <code>&quot;json&quot;</code>, <code>&quot;clipboard&quot;</code>, <code>&quot;code&quot;</code></td>
+</tr>
+<tr>
+<td><code>i_row_details(content)</code></td>
+<td>expandable row content (callable on a row dict, or a column name)</td>
+</tr>
+<tr>
+<td><code>i_link(group, on=None)</code></td>
+<td>selecting rows in one table filters others in the same group</td>
+</tr>
+<tr>
+<td><code>i_scale(engine=&quot;auto&quot;)</code>, <code>i_as_widget()</code></td>
+<td>rows kept in Python (widgets/Shiny); Jupyter anywidget</td>
+</tr>
+</tbody>
+</table>
+<h3 id="query-text-for-i-view-filter">Query text for <code>i_view(filter=…)</code></h3>
+<p>Clauses: <code>name contains &quot;text&quot;</code>, <code>name matches /regex/i</code>, <code>name in (&quot;A&quot;, &quot;B&quot;)</code>, <code>name &gt;= 10</code>, <code>when &lt; &quot;2023-05-08&quot;</code>, <code>name top 10</code>, <code>name bottom 5</code>, <code>name is null</code>; combine with <code>and</code>, <code>or</code>, <code>not</code>, parentheses; <code>not in</code>, <code>not contains</code>, <code>is not null</code>. Non-identifier column names go in backticks. Each clause's column needs an <code>i_cols_filter</code> of a matching type, or rendering raises. A dict form (<code>{&quot;and&quot;: [{&quot;col&quot;: &quot;hp&quot;, &quot;op&quot;: &quot;gte&quot;, &quot;value&quot;: 500}]}</code>) is accepted too.</p>
+<h2 id="pages-your-app-renders-flask-django-fasthtml-static-sites">Pages your app renders (Flask, Django, FastHTML, static sites)</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GTI</span><span class="p">,</span> <span class="n">data</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables.web</span><span class="w"> </span><span class="kn">import</span> <span class="n">runtime_tags</span><span class="p">,</span> <span class="n">write_runtime</span>
+
+<span class="n">cars</span> <span class="o">=</span> <span class="n">data</span><span class="o">.</span><span class="n">pl</span><span class="o">.</span><span class="n">gtcars</span><span class="o">.</span><span class="n">select</span><span class="p">([</span><span class="s2">"mfr"</span><span class="p">,</span> <span class="s2">"model"</span><span class="p">,</span> <span class="s2">"year"</span><span class="p">,</span> <span class="s2">"hp"</span><span class="p">,</span> <span class="s2">"msrp"</span><span class="p">])</span>
+<span class="n">static</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="s2">"static/gti"</span><span class="p">)</span>
+<span class="n">write_runtime</span><span class="p">(</span><span class="n">static</span><span class="p">)</span>          <span class="c1"># writes gti.js and gti.css; run at build/deploy time</span>
+
+<span class="n">tables</span> <span class="o">=</span> <span class="p">[</span>
+    <span class="n">GTI</span><span class="p">(</span><span class="n">cars</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"by-make"</span><span class="p">)</span><span class="o">.</span><span class="n">i_cols_filter</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"mfr"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="s2">"facet"</span><span class="p">),</span>
+    <span class="n">GTI</span><span class="p">(</span><span class="n">cars</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"pick"</span><span class="p">)</span><span class="o">.</span><span class="n">i_selection</span><span class="p">(</span><span class="s2">"multiple"</span><span class="p">),</span>
+<span class="p">]</span>
+<span class="n">head</span> <span class="o">=</span> <span class="n">runtime_tags</span><span class="p">(</span><span class="n">url</span><span class="o">=</span><span class="s2">"/static/gti/"</span><span class="p">)</span>   <span class="c1"># &lt;link …gti.css?v=…&gt; + &lt;script src=…gti.js?v=… defer&gt;</span>
+<span class="n">body</span> <span class="o">=</span> <span class="s2">"</span><span class="se">\n</span><span class="s2">"</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">t</span><span class="o">.</span><span class="n">as_raw_html</span><span class="p">(</span><span class="n">runtime</span><span class="o">=</span><span class="s2">"none"</span><span class="p">)</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">tables</span><span class="p">)</span>
+<span class="n">page</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"&lt;!DOCTYPE html&gt;&lt;html lang='en'&gt;&lt;head&gt;&lt;meta charset='utf-8'&gt;</span><span class="si">{</span><span class="n">head</span><span class="si">}</span><span class="s2">&lt;/head&gt;&lt;body&gt;</span><span class="si">{</span><span class="n">body</span><span class="si">}</span><span class="s2">&lt;/body&gt;&lt;/html&gt;"</span></code></pre></figure>
+<ul>
+<li><code>runtime_tags(url=None, nonce=None)</code>: with <code>url</code>, link tags (cacheable, versioned <code>?v=</code> hash); without, the runtime inline. Returns a <code>str</code> with <code>__html__</code>, so Jinja shows it unescaped.</li>
+<li>In Jinja/Flask pass <code>Markup(t.as_raw_html(runtime=&quot;none&quot;))</code>; Django <code>mark_safe(...)</code>; FastHTML <code>NotStr(...)</code>, runtime via <code>fast_app(hdrs=(runtime_tags(),))</code>.</li>
+<li>CSP: serve the files (<code>script-src 'self'</code>) or pass <code>nonce=</code>. The table spec is <code>&lt;script type=&quot;application/json&quot;&gt;</code> (data, not executed). Table CSS is inline: <code>style-src 'unsafe-inline'</code> is still required.</li>
+<li>Re-run <code>write_runtime()</code> whenever <code>great_tables</code> is upgraded (the <code>?v=</code> hash changes).</li>
+<li><code>i_scale()</code> tables need a live Python backend; in a server-rendered page all rows go to the browser.</li>
+</ul>
+<h2 id="notebooks-and-apps">Notebooks and apps</h2>
+<table>
+<thead>
+<tr>
+<th>Host</th>
+<th>API</th>
+<th>State you can read/set</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Jupyter (anywidget, <code>great_tables[widget]</code>)</td>
+<td><code>w = GTI(df)....i_as_widget()</code></td>
+<td><code>w.query</code>, <code>w.search</code>, <code>w.sort</code>, <code>w.selection</code>, <code>w.rows</code>, <code>w.view(selected=False)</code>, <code>w.on_change(cb)</code></td>
+</tr>
+<tr>
+<td>marimo (<code>great_tables[marimo]</code>)</td>
+<td><code>from great_tables.marimo import mo_gti</code>; <code>t = mo_gti(table)</code></td>
+<td><code>t.value</code> dict (<code>query</code>, <code>search</code>, <code>sort</code>, <code>rows</code>, <code>selection</code>); <code>t.view()</code></td>
+</tr>
+<tr>
+<td>Shiny for Python</td>
+<td><code>from great_tables.shiny import output_gt, render_gt, update_gti</code></td>
+<td><code>input.&lt;id&gt;_view()</code>, <code>input.&lt;id&gt;_rows()</code>, <code>input.&lt;id&gt;_selection()</code>; <code>update_gti(id, query=, search=, sort=, selection=)</code></td>
+</tr>
+<tr>
+<td>Streamlit (<code>great_tables[streamlit]</code>)</td>
+<td><code>from great_tables.streamlit import st_gti, update_gti</code>; <code>state = st_gti(table, key=&quot;cars&quot;)</code></td>
+<td><code>state.query/search/sort/rows/selection</code>; <code>update_gti(&quot;cars&quot;, sort=&quot;-hp&quot;)</code> in a callback</td>
+</tr>
+<tr>
+<td>Panel (<code>great_tables[panel]</code>)</td>
+<td><code>from great_tables.panel import GTIPane</code></td>
+<td>params <code>query</code>, <code>search</code>, <code>sort</code>, <code>rows</code>, <code>selection</code>; <code>pane.data(selected=False)</code></td>
+</tr>
+<tr>
+<td>Solara (<code>great_tables[solara]</code>)</td>
+<td><code>from great_tables.solara import GTITable</code></td>
+<td>reactive <code>query</code>/<code>search</code>/<code>sort</code>/<code>selection</code>, <code>on_rows=</code></td>
+</tr>
+</tbody>
+</table>
+<p>All accept a <code>GTI</code> or a <code>GT</code> with <code>opt_interactive()</code>. Changes set from Python apply after the browser renders; read results in a later cell/re-run. <code>rows</code> is <code>None</code> until the browser has shown an <code>opt_interactive()</code> table.</p>
+<h2 id="sources">Sources</h2>
+<ul>
+<li>User Guide &quot;Making Tables Interactive&quot;, &quot;GTI Tables&quot;, &quot;GTI in Python and Apps&quot; (repo tag <code>v1.2.0</code>, <code>user_guide/24-*.qmd</code>–<code>26-*.qmd</code>)</li>
+<li><a class="ext" href="https://posit-dev.github.io/great-tables/reference/GTI.html">https://posit-dev.github.io/great-tables/reference/GTI.html</a>, …/GT.opt_interactive.html, <code>great_tables/web.py</code> docstrings</li>
+<li>Release PR titles v1.1.0..v1.2.0 (GTI, <code>opt_interactive</code> engine switch, web helpers, app adapters)</li>
+<li>Local check with great_tables 1.2.0: runtime size, <code>runtime=&quot;none&quot;</code>, <code>inline_css</code> warning, <code>runtime_tags(url=…)</code>, <code>write_runtime()</code></li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in great-tables/.</footer>
+</body>
+</html>

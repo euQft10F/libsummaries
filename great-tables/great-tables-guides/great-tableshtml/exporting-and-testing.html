@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Images, LaTeX, Office formats, testing, typing</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="building-tables.html">Building</a><a href="formatting-values.html">Formatting</a><a href="styling.html">Styling</a><a href="html-output.html">HTML output</a><a href="interactive-tables.html">Interactive</a><a href="exporting-and-testing.html" aria-current="page">Export & Test</a><a href="upgrading.html">Upgrading</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="images-latex-office-formats-testing-typing">Images, LaTeX, Office formats, testing, typing</h1>
+<p>Read when: saving a table as PNG/PDF/SVG/Word/Excel, producing LaTeX, writing tests for table output, setting up CI, or fixing type-checker errors.</p>
+<h2 id="install">Install</h2>
+<figure class="code"><figcaption>Shell</figcaption><pre class="hl"><code>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"great_tables==1.2.*"</span><span class="w"> </span>polars<span class="w">            </span><span class="c1"># or pandas / pyarrow</span>
+pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"great_tables[extra]"</span><span class="w">                   </span><span class="c1"># css-inline (inline_css=True); also selenium/Pillow for deprecated save()</span>
+pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"great_tables[gridwell]"</span><span class="w">                </span><span class="c1"># SVG, DOCX, XLSX, PPTX, RTF, Typst via gtsave()</span></code></pre></figure>
+<p>Base dependencies: <code>Babel</code>, <code>multimark</code> (Markdown), <code>nokap</code> (headless Chrome for images), <code>importlib-metadata</code>, <code>importlib-resources</code>, <code>typing_extensions</code>. No pandas or Polars requirement; <code>htmltools</code> and <code>faicons</code> were dropped in 1.2.</p>
+<h2 id="gtsave-images-and-pdf-headless-chrome"><code>gtsave()</code>: images and PDF (headless Chrome)</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span>
+
+<span class="n">table</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">GT</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"item"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"A"</span><span class="p">,</span> <span class="s2">"B"</span><span class="p">],</span> <span class="s2">"qty"</span><span class="p">:</span> <span class="p">[</span><span class="mi">3</span><span class="p">,</span> <span class="mi">12</span><span class="p">]}),</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"stock"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">tab_header</span><span class="p">(</span><span class="n">title</span><span class="o">=</span><span class="s2">"Stock"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_integer</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"qty"</span><span class="p">)</span>
+<span class="p">)</span>
+<span class="n">table</span><span class="o">.</span><span class="n">gtsave</span><span class="p">(</span><span class="s2">"stock.png"</span><span class="p">)</span>                         <span class="c1"># zoom=2.0 (retina), expand=5 px padding</span>
+<span class="n">table</span><span class="o">.</span><span class="n">gtsave</span><span class="p">(</span><span class="s2">"stock.pdf"</span><span class="p">)</span>                         <span class="c1"># vector</span>
+<span class="n">table</span><span class="o">.</span><span class="n">gtsave</span><span class="p">(</span><span class="s2">"stock@4x.png"</span><span class="p">,</span> <span class="n">zoom</span><span class="o">=</span><span class="mf">4.0</span><span class="p">,</span> <span class="n">expand</span><span class="o">=</span><span class="p">(</span><span class="mi">10</span><span class="p">,</span> <span class="mi">20</span><span class="p">,</span> <span class="mi">10</span><span class="p">,</span> <span class="mi">20</span><span class="p">),</span> <span class="n">vwidth</span><span class="o">=</span><span class="mi">1200</span><span class="p">)</span></code></pre></figure>
+<ul>
+<li>Signature: <code>gtsave(file, selector=&quot;table&quot;, expand=5, zoom=2.0, delay=0.2, vwidth=992, vheight=744)</code>. Format comes from the extension: <code>.png</code> (default if none), <code>.jpg</code>/<code>.jpeg</code>, <code>.webp</code>, <code>.pdf</code>; <code>zoom</code> doesn't apply to PDF.</li>
+<li>Needs Chrome/Chromium/chrome-headless-shell. <code>nokap</code> looks at <code>CHROME_PATH</code> first, then known install names on <code>PATH</code>. In CI or Docker, install Chromium and set <code>CHROME_PATH</code>; extra flags via <code>NOKAP_CHROME_ARGS</code>.</li>
+<li>Increase <code>delay</code> when Google fonts or images load slowly.</li>
+<li><code>GT.save()</code> (Selenium + Pillow) is deprecated: <code>FutureWarning</code>, removal planned mid-2027. Replace <code>save(file, scale=…)</code> with <code>gtsave(file, zoom=…)</code>.</li>
+</ul>
+<h2 id="gtsave-with-gridwell-svg-and-office-formats-1-2"><code>gtsave()</code> with gridwell: SVG and Office formats [1.2]</h2>
+<p><code>.svg</code>, <code>.docx</code>, <code>.xlsx</code>, <code>.pptx</code>, <code>.rtf</code>, <code>.typ</code> are written by <code>gridwell</code> (no browser), keeping formatting and styles as far as each format allows. Excel cells keep the underlying number/date/boolean behind the formatted text. SVG is experimental. Without the extra: <code>ImportError</code> telling you to <code>pip install &quot;great_tables[gridwell]&quot;</code>. <code>as_gridwell()</code> returns gridwell's intermediate JSON (experimental).</p>
+<h2 id="latex">LaTeX</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span>
+
+<span class="n">latex</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">GT</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"x"</span><span class="p">:</span> <span class="p">[</span><span class="mf">1.5</span><span class="p">,</span> <span class="mf">2.25</span><span class="p">]}))</span>
+    <span class="o">.</span><span class="n">tab_header</span><span class="p">(</span><span class="n">title</span><span class="o">=</span><span class="s2">"Results"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">fmt_number</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"x"</span><span class="p">,</span> <span class="n">decimals</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">as_latex</span><span class="p">(</span><span class="n">use_longtable</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">tbl_pos</span><span class="o">=</span><span class="s2">"!t"</span><span class="p">)</span>
+<span class="p">)</span></code></pre></figure>
+<ul>
+<li>Experimental: not every style is translated (see the &quot;Limitations&quot; section of <code>as_latex()</code>); check the PDF.</li>
+<li>Preamble: <code>\usepackage{booktabs}</code> always; <code>longtable</code> with <code>use_longtable=True</code>; <code>hyperref</code> for <code>fmt_url</code>/<code>fmt_email</code>; <code>anyfontsize</code> for exact font sizes; <code>float</code> for <code>tbl_pos=&quot;!H&quot;</code>.</li>
+<li>Interactive tables can't be rendered to LaTeX.</li>
+</ul>
+<h2 id="testing-rendered-html">Testing rendered HTML</h2>
+<ul>
+<li>Always fix the id in tests; otherwise snapshots differ on every run.</li>
+<li>Assert on structure and visible text (values, escaping, <code>aria-*</code>, <code>headers</code>), not on the whole CSS block, unless you snapshot deliberately (and accept snapshot churn on every upgrade).</li>
+<li>Parse with the standard library (<code>html.parser</code>) or <code>lxml</code>/BeautifulSoup if the project already has them.</li>
+</ul>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="c1"># test_tables.py</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">html.parser</span><span class="w"> </span><span class="kn">import</span> <span class="n">HTMLParser</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">great_tables</span><span class="w"> </span><span class="kn">import</span> <span class="n">GT</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">orders_table</span><span class="p">(</span><span class="n">df</span><span class="p">:</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">GT</span><span class="p">:</span>
+    <span class="k">return</span> <span class="p">(</span>
+        <span class="n">GT</span><span class="p">(</span><span class="n">df</span><span class="p">,</span> <span class="n">rowname_col</span><span class="o">=</span><span class="s2">"customer"</span><span class="p">,</span> <span class="nb">id</span><span class="o">=</span><span class="s2">"orders"</span><span class="p">)</span>
+        <span class="o">.</span><span class="n">tab_header</span><span class="p">(</span><span class="n">title</span><span class="o">=</span><span class="s2">"Orders"</span><span class="p">)</span>
+        <span class="o">.</span><span class="n">fmt_currency</span><span class="p">(</span><span class="n">columns</span><span class="o">=</span><span class="s2">"amount"</span><span class="p">)</span>
+        <span class="o">.</span><span class="n">sub_missing</span><span class="p">(</span><span class="n">missing_text</span><span class="o">=</span><span class="s2">"–"</span><span class="p">)</span>
+    <span class="p">)</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">BodyCells</span><span class="p">(</span><span class="n">HTMLParser</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Collect the text of body cells (stub and data), in document order."""</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">cells</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_in_cell</span> <span class="o">=</span> <span class="kc">False</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">handle_starttag</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">tag</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">attrs</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">classes</span> <span class="o">=</span> <span class="p">(</span><span class="nb">dict</span><span class="p">(</span><span class="n">attrs</span><span class="p">)</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"class"</span><span class="p">)</span> <span class="ow">or</span> <span class="s2">""</span><span class="p">)</span><span class="o">.</span><span class="n">split</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">tag</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"td"</span><span class="p">,</span> <span class="s2">"th"</span><span class="p">)</span> <span class="ow">and</span> <span class="s2">"gt_row"</span> <span class="ow">in</span> <span class="n">classes</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_in_cell</span> <span class="o">=</span> <span class="kc">True</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">cells</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s2">""</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">handle_endtag</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">tag</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">tag</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"td"</span><span class="p">,</span> <span class="s2">"th"</span><span class="p">):</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_in_cell</span> <span class="o">=</span> <span class="kc">False</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">handle_data</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">data</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_in_cell</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">cells</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">+=</span> <span class="n">data</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">body_cells</span><span class="p">(</span><span class="n">html</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
+    <span class="n">parser</span> <span class="o">=</span> <span class="n">BodyCells</span><span class="p">()</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">feed</span><span class="p">(</span><span class="n">html</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">parser</span><span class="o">.</span><span class="n">cells</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">test_formats_and_missing_values</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="n">df</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"customer"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"Ada"</span><span class="p">,</span> <span class="s2">"Grace"</span><span class="p">],</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="p">[</span><span class="mf">1234.5</span><span class="p">,</span> <span class="kc">None</span><span class="p">]})</span>
+    <span class="k">assert</span> <span class="n">body_cells</span><span class="p">(</span><span class="n">orders_table</span><span class="p">(</span><span class="n">df</span><span class="p">)</span><span class="o">.</span><span class="n">as_raw_html</span><span class="p">())</span> <span class="o">==</span> <span class="p">[</span><span class="s2">"Ada"</span><span class="p">,</span> <span class="s2">"$1,234.50"</span><span class="p">,</span> <span class="s2">"Grace"</span><span class="p">,</span> <span class="s2">"–"</span><span class="p">]</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">test_untrusted_text_is_escaped</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="n">df</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"customer"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"&lt;script&gt;alert(1)&lt;/script&gt;"</span><span class="p">],</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="p">[</span><span class="mf">1.0</span><span class="p">]})</span>
+    <span class="n">html</span> <span class="o">=</span> <span class="n">orders_table</span><span class="p">(</span><span class="n">df</span><span class="p">)</span><span class="o">.</span><span class="n">as_raw_html</span><span class="p">()</span>
+    <span class="k">assert</span> <span class="s2">"&lt;script&gt;alert(1)&lt;/script&gt;"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">html</span>
+    <span class="k">assert</span> <span class="s2">"&amp;lt;script&amp;gt;"</span> <span class="ow">in</span> <span class="n">html</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">test_output_is_deterministic_and_accessible</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="n">df</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"customer"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"Ada"</span><span class="p">],</span> <span class="s2">"amount"</span><span class="p">:</span> <span class="p">[</span><span class="mf">1.0</span><span class="p">]})</span>
+    <span class="n">table</span> <span class="o">=</span> <span class="n">orders_table</span><span class="p">(</span><span class="n">df</span><span class="p">)</span>
+    <span class="n">html</span> <span class="o">=</span> <span class="n">table</span><span class="o">.</span><span class="n">as_raw_html</span><span class="p">()</span>
+    <span class="k">assert</span> <span class="n">html</span> <span class="o">==</span> <span class="n">table</span><span class="o">.</span><span class="n">as_raw_html</span><span class="p">()</span>
+    <span class="k">assert</span> <span class="s1">'aria-labelledby="orders-title"'</span> <span class="ow">in</span> <span class="n">html</span>
+    <span class="k">assert</span> <span class="s1">'headers="orders-stub-1 orders-amount"'</span> <span class="ow">in</span> <span class="n">html</span></code></pre></figure>
+<ul>
+<li>Snapshot testing (<code>syrupy</code>, pytest-regressions) works once ids are fixed; GT's own test suite uses <code>syrupy</code>.</li>
+<li>Image tests: <code>gtsave()</code> output depends on fonts and Chrome version; compare dimensions or skip pixel diffs.</li>
+</ul>
+<h2 id="typing">Typing</h2>
+<ul>
+<li>The package ships <code>py.typed</code>. Methods are typed to return the same type (<code>GTSelf</code>), so chains on <code>GTI</code> stay <code>GTI</code>.</li>
+<li><code>columns=</code> is typed <code>SelectExpr</code> (str, list, selectors, …), <code>rows=</code> <code>RowSelectExpr</code>. Polars expressions in <code>style.*</code> arguments are typed <code>ColumnExpr</code>.</li>
+<li>A helper that takes and returns a table: annotate <code>(gt: GT) -&gt; GT</code> and apply with <code>.pipe(fn)</code>.</li>
+</ul>
+<h2 id="verify">Verify</h2>
+<figure class="code"><figcaption>Shell</figcaption><pre class="hl"><code>python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>-q<span class="w">                 </span><span class="c1"># or the project's test command</span>
+python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import great_tables; print(great_tables.__version__)"</span></code></pre></figure>
+<h2 id="sources">Sources</h2>
+<ul>
+<li>User Guide &quot;Exporting and Saving Tables&quot; (repo tag <code>v1.2.0</code>, <code>user_guide/21-exporting-and-saving.qmd</code>)</li>
+<li><a class="ext" href="https://posit-dev.github.io/great-tables/reference/GT.gtsave.html">https://posit-dev.github.io/great-tables/reference/GT.gtsave.html</a>, …/GT.as_latex.html, …/GT.save.html</li>
+<li><code>great_tables-1.2.0.dist-info/METADATA</code> (dependencies and extras); <code>nokap/_browser.py</code> (Chrome discovery)</li>
+<li>Local check: PNG and PDF via <code>gtsave()</code> with Chromium, gridwell 0.1.0 SVG/XLSX, the tests above under pytest</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in great-tables/.</footer>
+</body>
+</html>
