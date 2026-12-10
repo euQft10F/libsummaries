@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I/O: readers and writers</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="upgrade-workflow.html">Upgrade steps</a><a href="strings.html">Strings</a><a href="copy-on-write.html">Copy-on-Write</a><a href="datetimes.html">Datetimes</a><a href="dtypes-and-indexing.html">Dtypes & indexing</a><a href="groupby-and-reshaping.html">Groupby & reshaping</a><a href="io.html" aria-current="page">I/O</a><a href="pyarrow-backend.html">PyArrow backend</a><a href="removed-apis.html">Removed APIs</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="i-o-readers-and-writers">I/O: readers and writers</h1>
+<p>Read when: code reads or writes CSV, Parquet, JSON, SQL, Excel, HTML, or compares written files between versions.</p>
+<h2 id="what-every-reader-now-returns">What every reader now returns</h2>
+<ul>
+<li>Text columns: <code>str</code> (was <code>object</code>); missing text is <code>NaN</code> (was <code>None</code> from <code>read_sql</code>, <code>read_json</code>, <code>read_parquet</code>). See <a href="strings.html">strings.md</a>.</li>
+<li>Parsed datetimes: <code>datetime64[us]</code> (was <code>ns</code>); Parquet keeps the unit stored in the file. See <a href="datetimes.html">datetimes.md</a>.</li>
+<li>Numbers and bools: unchanged (<code>int64</code>, <code>float64</code>, <code>bool</code>; a bool column with blanks is still <code>object</code>).</li>
+<li><code>dtype_backend=&quot;pyarrow&quot;</code> or <code>&quot;numpy_nullable&quot;</code> work as in 2.x (<a href="pyarrow-backend.html">pyarrow-backend.md</a>).</li>
+</ul>
+<h2 id="read-csv"><code>read_csv</code></h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>read_csv(f, dtype=&quot;category&quot;)</code> on numeric-looking codes (<code>01234</code>)</td>
+<td>string categories <code>'01234'</code></td>
+<td><strong>integer</strong> categories <code>1234</code> (leading zeros lost) (3.1) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>read_csv(f, delim_whitespace=True)</code></td>
+<td>warning</td>
+<td><code>TypeError</code>: use <code>sep=r&quot;\s+&quot;</code> <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>parse_dates=[[&quot;d&quot;, &quot;t&quot;]]</code> / <code>{&quot;dt&quot;: [&quot;d&quot;, &quot;t&quot;]}</code> (combine columns)</td>
+<td>warning</td>
+<td><code>TypeError</code>: read, then <code>pd.to_datetime(df[&quot;d&quot;] + &quot; &quot; + df[&quot;t&quot;])</code> <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>date_parser=</code>, <code>infer_datetime_format=</code>, <code>keep_date_col=</code>, <code>verbose=</code></td>
+<td>warning</td>
+<td><code>TypeError</code>: use <code>date_format=</code> <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>read_table(...)</code> <code>parse_dates</code> default</td>
+<td><code>False</code></td>
+<td><code>None</code> (same as <code>read_csv</code>)</td>
+</tr>
+<tr>
+<td><code>delimiter=None</code> together with <code>sep</code></td>
+<td>ignored</td>
+<td><code>ValueError</code> (3.1)</td>
+</tr>
+<tr>
+<td><code>float_precision=</code></td>
+<td>ok</td>
+<td>deprecated (3.1), all modes now the same, more precise parser</td>
+</tr>
+<tr>
+<td>speed</td>
+<td>-</td>
+<td>2-3x faster single-threaded; files &gt;= 5 MB parsed in parallel (3.1)</td>
+</tr>
+</tbody>
+</table>
+<p>Keep identifiers as text: <code>dtype={&quot;zip&quot;: &quot;str&quot;}</code>, then <code>.astype(&quot;category&quot;)</code> if needed. The parallel reader (3.1) uses up to <code>min(CPUs, 6)</code> threads; set <code>pd.set_option(&quot;mode.max_threads&quot;, 1)</code> inside web workers or other already-parallel code.</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">io</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">csv</span> <span class="o">=</span> <span class="s2">"zip,city</span><span class="se">\n</span><span class="s2">01234,A</span><span class="se">\n</span><span class="s2">02345,B</span><span class="se">\n</span><span class="s2">"</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">io</span><span class="o">.</span><span class="n">StringIO</span><span class="p">(</span><span class="n">csv</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"category"</span><span class="p">)</span><span class="o">.</span><span class="n">zip</span><span class="o">.</span><span class="n">cat</span><span class="o">.</span><span class="n">categories</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>   <span class="c1"># 3.1: [1234, 2345]</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">io</span><span class="o">.</span><span class="n">StringIO</span><span class="p">(</span><span class="n">csv</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="p">{</span><span class="s2">"zip"</span><span class="p">:</span> <span class="s2">"str"</span><span class="p">})</span><span class="o">.</span><span class="n">zip</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>              <span class="c1"># ['01234', '02345'] on both</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">io</span><span class="o">.</span><span class="n">StringIO</span><span class="p">(</span><span class="s2">"a b</span><span class="se">\n</span><span class="s2">1 2</span><span class="se">\n</span><span class="s2">"</span><span class="p">),</span> <span class="n">sep</span><span class="o">=</span><span class="sa">r</span><span class="s2">"\s+"</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span>                       <span class="c1"># (1, 2), was delim_whitespace=True</span></code></pre></figure>
+<h2 id="literal-data-must-be-wrapped-raises">Literal data must be wrapped <strong>[raises]</strong></h2>
+<p><code>read_json</code>, <code>read_html</code>, <code>read_xml</code> and <code>read_excel</code> no longer accept the data itself as a string/bytes. <code>pd.read_json('[{&quot;a&quot;:1}]')</code> now looks for a <strong>file</strong> with that name (<code>FileNotFoundError</code>). Wrap it: <code>pd.read_json(io.StringIO(text))</code>, <code>pd.read_excel(io.BytesIO(content))</code>.</p>
+<h2 id="writers">Writers</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>df.to_csv(path, &quot;;&quot;)</code>, <code>df.to_excel(path, &quot;Sheet&quot;)</code> (positional args after path)</td>
+<td>warning</td>
+<td><code>TypeError</code> (keyword only: <code>sep=&quot;;&quot;</code>, <code>sheet_name=</code>) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>to_json()</code> with datetimes, default <code>date_format</code></td>
+<td>epoch ms</td>
+<td>epoch ms + <code>Pandas4Warning</code> (default becomes <code>&quot;iso&quot;</code> in 4.0); pass <code>date_format=</code> explicitly <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td><code>to_json()</code> with <code>Decimal</code></td>
+<td>float</td>
+<td>string</td>
+</tr>
+<tr>
+<td><code>to_excel()</code> header styling</td>
+<td>bold, borders</td>
+<td>plain (use <code>df.style.to_excel</code> for styling) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>to_csv(float_format=&quot;{:.2f}&quot;)</code></td>
+<td>writes the literal text <code>{:.2f}</code> in every cell</td>
+<td>formats the numbers (<code>1.23</code>); <code>&quot;%.2f&quot;</code> works on both</td>
+</tr>
+<tr>
+<td><code>to_parquet()</code> datetime columns</td>
+<td>stored as <code>ns</code></td>
+<td>stored as <code>us</code></td>
+</tr>
+<tr>
+<td><code>to_hdf(format=&quot;table&quot;)</code></td>
+<td>-</td>
+<td>files can't be read by pandas &lt;= 3.0 (3.1)</td>
+</tr>
+<tr>
+<td><code>to_sql(if_exists=&quot;delete_rows&quot;)</code></td>
+<td>-</td>
+<td>new: delete then insert</td>
+</tr>
+<tr>
+<td><code>json.dumps(df.to_dict(...))</code> with text NaN</td>
+<td><code>null</code></td>
+<td><code>NaN</code> (invalid JSON) <strong>[silent]</strong> (<a href="strings.html">strings.md</a>)</td>
+</tr>
+</tbody>
+</table>
+<p>CSV output of the same data is unchanged (missing text and numbers are empty fields). SQL writes of missing text are still <code>NULL</code>.</p>
+<h2 id="parquet-arrow">Parquet / Arrow</h2>
+<ul>
+<li><code>read_parquet</code> text columns are <code>str</code> (PyArrow-backed). With <code>dtype_backend=&quot;pyarrow&quot;</code> they are <code>large_string[pyarrow]</code> in 3.x (were <code>string[pyarrow]</code>) (<a href="pyarrow-backend.html">pyarrow-backend.md</a>).</li>
+<li><code>engine=&quot;fastparquet&quot;</code> and <code>engine=&quot;auto&quot;</code> are deprecated (3.1); use the default PyArrow engine.</li>
+<li><code>use_nullable_dtypes=</code> removed: use <code>dtype_backend=</code>.</li>
+<li>New: <code>to_pandas_kwargs=</code> forwarded to <code>pyarrow.Table.to_pandas</code>; <code>pd.DataFrame.from_arrow(obj)</code> and <code>df.__arrow_c_stream__</code> (Arrow PyCapsule) for zero-copy exchange with Polars, DuckDB etc.</li>
+</ul>
+<h2 id="other-readers">Other readers</h2>
+<ul>
+<li><code>read_excel</code>: <code>xlrd</code> and <code>pyxlsb</code> engines deprecated (use <code>engine=&quot;calamine&quot;</code>); with <code>python-calamine</code> installed, not passing <code>engine</code> for <code>.xlsx</code> warns (default will move to calamine). <code>ExcelFile.parse</code> deprecated.</li>
+<li><code>read_sql</code>: errors are now <code>pandas.errors.DatabaseError</code>; <code>read_sql(..., parse_dates={&quot;col&quot;: &quot;%Y...&quot;})</code> on numeric columns deprecated.</li>
+<li><code>read_json(convert_dates=, keep_default_dates=)</code> deprecated (3.1).</li>
+<li><code>read_gbq</code>/<code>to_gbq</code> removed: use <code>pandas_gbq</code>. <code>pandas.io.sql.execute</code> removed.</li>
+<li>New: <code>read_iceberg</code> / <code>to_iceberg</code>.</li>
+<li>Pickles from pandas &lt; 1.0 and Python 2 pickles/HDF files are no longer supported.</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in pandas/.</footer>
+</body>
+</html>

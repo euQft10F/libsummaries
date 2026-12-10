@@ -1,0 +1,2057 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pandas 3.1 guide: migrating from 2.x, and the PyArrow backend (all in one)</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="upgrade-workflow.html">Upgrade steps</a><a href="strings.html">Strings</a><a href="copy-on-write.html">Copy-on-Write</a><a href="datetimes.html">Datetimes</a><a href="dtypes-and-indexing.html">Dtypes & indexing</a><a href="groupby-and-reshaping.html">Groupby & reshaping</a><a href="io.html">I/O</a><a href="pyarrow-backend.html">PyArrow backend</a><a href="removed-apis.html">Removed APIs</a><a href="print-all.html" aria-current="page">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<section id="index">
+<h1 id="index--pandas-3-1-guide-migrating-from-2-x-and-the-pyarrow-backend">pandas 3.1 guide: migrating from 2.x, and the PyArrow backend</h1>
+<p>Read this file, then <strong>only</strong> the file(s) your task needs. Versions checked 2026-12-10. Every behaviour marked here was run on pandas 2.3.3 and 3.1.2 side by side (Python 3.13, NumPy 2.5.5, PyArrow 26.0.1).</p>
+<h2 id="index--target-versions">Target versions</h2>
+<table>
+<thead>
+<tr>
+<th>Package</th>
+<th>Version</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pandas</code></td>
+<td>3.1.2 (PyPI, 2026-11-30; Python &gt;= 3.11)</td>
+</tr>
+<tr>
+<td><code>numpy</code></td>
+<td>&gt;= 2.0.2 required by 3.1 (NumPy 1.x dropped in 3.1)</td>
+</tr>
+<tr>
+<td><code>pyarrow</code></td>
+<td>&gt;= 16.0.0 for 3.1. <strong>Optional</strong>, not installed with pandas: <code>pip install &quot;pandas[pyarrow]&quot;</code> or add <code>pyarrow</code> yourself</td>
+</tr>
+<tr>
+<td><code>python-dateutil</code></td>
+<td>&gt;= 2.9.0</td>
+</tr>
+<tr>
+<td><code>pytz</code></td>
+<td>no longer a dependency (3.0); <code>pandas[timezone]</code> if code still imports it</td>
+</tr>
+</tbody>
+</table>
+<p>Release dates: 2.3.0 2025-06, 2.3.3 2025-09, <strong>3.0.0 2026-01-21</strong>, 3.0.6 last 3.0.x, <strong>3.1.0 2026-10-22</strong>, 3.1.2 2026-11-30.</p>
+<p>Check the project's lock file first. If it pins pandas 2.x, follow it and say so; don't upgrade unasked. Code here that must also run on 2.x says so.</p>
+<h2 id="index--labels-used-in-this-guide">Labels used in this guide</h2>
+<ul>
+<li><strong>[silent]</strong> runs without error or default-visible warning but gives a different result than on 2.x. These are the dangerous ones.</li>
+<li><strong>[raises]</strong> 2.x warned with <code>FutureWarning</code>; 3.x raises. Loud, easy to find with tests.</li>
+<li><strong>[warns]</strong> still works on 3.1 but emits <code>Pandas4Warning</code> (a <code>DeprecationWarning</code>, <strong>hidden by default</strong> outside <code>__main__</code>); will change in 4.0.</li>
+</ul>
+<h2 id="index--always">Always</h2>
+<ol>
+<li>Strings are <code>str</code> dtype, not <code>object</code>. Never test <code>dtype == object</code> to find text columns; use <code>pd.api.types.is_string_dtype(s.dtype)</code> (true for <code>object</code> on 2.x and <code>str</code> on 3.x; pass the dtype, not the Series). Missing values in <code>str</code> columns are <code>NaN</code>, never <code>None</code> (<a href="#strings">strings.md</a>).</li>
+<li>Never assign through two indexers (<code>df[&quot;a&quot;][mask] = v</code>, <code>df.loc[i][&quot;a&quot;] = v</code>, <code>df[&quot;a&quot;].fillna(..., inplace=True)</code>): it <strong>never</strong> updates <code>df</code> in 3.x. Use one <code>df.loc[rows, &quot;a&quot;] = v</code> or reassign the column (<a href="#copy-on-write">copy-on-write.md</a>).</li>
+<li>A Series/DataFrame you got from another one is an independent copy for writing. Modifying it, or a row from <code>iterrows()</code>, never changes the parent. Write to the object you want changed.</li>
+<li>Datetimes default to microsecond (<code>us</code>) unit. Never convert datetimes with <code>astype(&quot;int64&quot;)</code> and assume nanoseconds; use <code>(s - pd.Timestamp(&quot;1970-01-01&quot;)) // pd.Timedelta(&quot;1s&quot;)</code> or <code>s.dt.as_unit(&quot;ns&quot;).astype(&quot;int64&quot;)</code> (<a href="#datetimes">datetimes.md</a>).</li>
+<li>Use string names for aggregations: <code>agg(&quot;std&quot;)</code>, <code>agg(&quot;sum&quot;)</code>, never <code>agg(np.std)</code>/<code>agg(np.sum)</code>/<code>agg(max)</code>. NumPy functions now run as NumPy (<code>np.std</code> gives ddof=0) (<a href="#groupby-and-reshaping">groupby-and-reshaping.md</a>).</li>
+<li>Setting a value of another type into an existing column (<code>s[0] = 1.5</code> into int64, <code>df.loc[0, &quot;c&quot;] = 1</code> into <code>str</code>) raises. Cast the column first, or assign the whole column.</li>
+<li>Reassign instead of <code>inplace=True</code>: <code>df = df.reset_index()</code>. In 3.1 <code>inplace</code> is deprecated on <code>drop</code>, <code>rename</code>, <code>reset_index</code>, <code>set_index</code>, <code>dropna</code>, <code>drop_duplicates</code>, <code>sort_values</code>, <code>sort_index</code>, <code>eval</code>, <code>query</code>.</li>
+<li>Read the pandas warnings in tests: run pytest with <code>-W error::pandas.errors.PandasChangeWarning -W error::pandas.errors.ChainedAssignmentError</code> (<a href="#upgrade-workflow">upgrade-workflow.md</a>).</li>
+<li>Pass <code>observed=</code> explicitly when grouping by a categorical, and <code>sort=</code> explicitly to <code>concat</code> of <code>DatetimeIndex</code> objects.</li>
+<li>Wrap literal JSON/HTML/XML/Excel data in <code>io.StringIO</code>/<code>io.BytesIO</code> before <code>read_json</code>/<code>read_html</code>/<code>read_xml</code>/<code>read_excel</code>; pass every <code>to_*</code> writer argument after the path by keyword.</li>
+<li>With the PyArrow backend, missing values are <code>pd.NA</code>: comparisons give <code>NA</code>, <code>if x == y:</code> raises, and <code>df[~mask]</code> drops the missing rows. Fill or handle <code>NA</code> before branching (<a href="#pyarrow-backend">pyarrow-backend.md</a>).</li>
+<li>Before finishing a migration, run the test suite on 3.1 <strong>and</strong> compare key outputs (row counts, dtypes, a few aggregates, written files) against the 2.x run. Silent changes don't fail tests that never looked.</li>
+</ol>
+<h2 id="index--task-file">Task -&gt; file</h2>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Read</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Planning or doing the 2.x -&gt; 3.1 upgrade: order of steps, flags to try on 2.3, warnings, what to grep for</td>
+<td><a href="#upgrade-workflow">upgrade-workflow.md</a></td>
+</tr>
+<tr>
+<td>String columns: <code>str</code> dtype, <code>object</code> checks, <code>None</code> vs <code>NaN</code>, <code>astype(str)</code>, <code>.str</code> methods, JSON/dict output</td>
+<td><a href="#strings">strings.md</a></td>
+</tr>
+<tr>
+<td>Chained assignment, views vs copies, <code>inplace</code>, read-only NumPy arrays, <code>SettingWithCopyWarning</code> removal</td>
+<td><a href="#copy-on-write">copy-on-write.md</a></td>
+</tr>
+<tr>
+<td>Datetime units (<code>us</code> vs <code>ns</code>), epoch/int conversion, <code>zoneinfo</code> vs <code>pytz</code>, <code>Day</code> offset and DST, frequency aliases (<code>M</code>-&gt;<code>ME</code>, <code>H</code>-&gt;<code>h</code>), parsing</td>
+<td><a href="#datetimes">datetimes.md</a></td>
+</tr>
+<tr>
+<td>Setting values of another dtype, silent downcasting removed, <code>NaN</code> vs <code>NA</code> in nullable dtypes, <code>Series[int]</code>, <code>.values</code></td>
+<td><a href="#dtypes-and-indexing">dtypes-and-indexing.md</a></td>
+</tr>
+<tr>
+<td>groupby (<code>observed</code>, NumPy functions, <code>apply</code>, <code>idxmax</code>), <code>value_counts</code>, <code>concat</code>, <code>stack</code>, <code>axis=None</code>, <code>pct_change</code></td>
+<td><a href="#groupby-and-reshaping">groupby-and-reshaping.md</a></td>
+</tr>
+<tr>
+<td><code>read_csv</code>/<code>read_parquet</code>/<code>read_json</code>/<code>read_sql</code>, removed reader options, writers, JSON output</td>
+<td><a href="#io">io.md</a></td>
+</tr>
+<tr>
+<td>Moving to PyArrow-backed dtypes: <code>dtype_backend=&quot;pyarrow&quot;</code>, <code>ArrowDtype</code>, the three string dtypes, <code>NA</code> pitfalls, merges, datetimes, interop</td>
+<td><a href="#pyarrow-backend">pyarrow-backend.md</a></td>
+</tr>
+<tr>
+<td>A removed or renamed API raised <code>AttributeError</code>/<code>TypeError</code> after the upgrade</td>
+<td><a href="#removed-apis">removed-apis.md</a></td>
+</tr>
+<tr>
+<td>Things not verified, known bugs</td>
+<td><a href="#open-questions">open-questions.md</a></td>
+</tr>
+</tbody>
+</table>
+<h2 id="index--the-ten-silent-changes-most-likely-to-bite">The ten silent changes most likely to bite</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Code that still runs</th>
+<th>2.x</th>
+<th>3.1</th>
+<th>File</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>df[&quot;a&quot;][mask] = 0</code>, <code>df[&quot;a&quot;].fillna(0, inplace=True)</code></td>
+<td>updates <code>df</code></td>
+<td><code>df</code> unchanged (warning shown)</td>
+<td><a href="#copy-on-write">copy-on-write.md</a></td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>s = df[&quot;a&quot;]; s.iloc[0] = 0</code>; <code>for _, row in df.iterrows(): row[&quot;a&quot;] = 0</code></td>
+<td>updates <code>df</code></td>
+<td><code>df</code> unchanged, <strong>no warning</strong></td>
+<td><a href="#copy-on-write">copy-on-write.md</a></td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>if df[c].dtype == object:</code></td>
+<td>true for text</td>
+<td>false for text (<code>str</code>)</td>
+<td><a href="#strings">strings.md</a></td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>s.astype(str)</code> with missing values</td>
+<td><code>&quot;nan&quot;</code> / <code>&quot;None&quot;</code> strings</td>
+<td>stays missing (<code>NaN</code>)</td>
+<td><a href="#strings">strings.md</a></td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>df.where(df.notna(), None)</code>, <code>to_dict()</code> on text</td>
+<td><code>None</code></td>
+<td><code>NaN</code> (and <code>json.dumps</code> writes invalid <code>NaN</code>)</td>
+<td><a href="#strings">strings.md</a></td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>ts.astype(&quot;int64&quot;)</code>, <code>// 10**9</code></td>
+<td>ns since epoch</td>
+<td><strong>us</strong> since epoch (1000x smaller)</td>
+<td><a href="#datetimes">datetimes.md</a></td>
+</tr>
+<tr>
+<td>7</td>
+<td><code>agg(np.std)</code>, <code>transform(np.std)</code></td>
+<td>pandas <code>std</code> (ddof=1)</td>
+<td>NumPy <code>std</code> (ddof=0)</td>
+<td><a href="#groupby-and-reshaping">groupby-and-reshaping.md</a></td>
+</tr>
+<tr>
+<td>8</td>
+<td><code>groupby(categorical)</code></td>
+<td>unobserved categories as rows (with warning)</td>
+<td>dropped (<code>observed=True</code> default)</td>
+<td><a href="#groupby-and-reshaping">groupby-and-reshaping.md</a></td>
+</tr>
+<tr>
+<td>9</td>
+<td><code>s.replace({&quot;yes&quot;: 1, &quot;no&quot;: 0})</code>, <code>fillna</code>/<code>ffill</code> on object</td>
+<td><code>int64</code></td>
+<td><code>object</code> dtype; <code>select_dtypes(&quot;number&quot;)</code> skips it</td>
+<td><a href="#dtypes-and-indexing">dtypes-and-indexing.md</a></td>
+</tr>
+<tr>
+<td>10</td>
+<td><code>s[0]</code> on an integer index; <code>s[1:2]</code> on a float index</td>
+<td>sometimes positional</td>
+<td>always label / always positional</td>
+<td><a href="#dtypes-and-indexing">dtypes-and-indexing.md</a></td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="upgrade-workflow">
+<h1 id="upgrade-workflow--upgrade-workflow-pandas-2-x-3-1">Upgrade workflow: pandas 2.x -&gt; 3.1</h1>
+<p>Read when: planning or carrying out the upgrade, or deciding how to find what broke.</p>
+<h2 id="upgrade-workflow--rules">Rules</h2>
+<ul>
+<li>Go through <strong>2.3.3 first</strong>. 2.3 has <code>FutureWarning</code>s and opt-in flags for most 3.0 changes; 3.0 removed those warnings together with the old behaviour, so on 3.x the old code just behaves differently.</li>
+<li>On 2.3, fix every pandas <code>FutureWarning</code> before jumping. Each one is a line whose behaviour changes or that raises on 3.x.</li>
+<li>Then switch on the 3.0 behaviour in 2.3 with the three flags below and re-run the tests. Only then install 3.1.</li>
+<li>On 3.1, make pandas warnings errors in tests: deprecations are now <code>DeprecationWarning</code>s, which Python hides outside <code>__main__</code> (so in your modules, in notebooks' imported code and in libraries).</li>
+<li>Tests are not enough: list the outputs that matter (row counts, sums, written CSV/JSON/Parquet files, database writes, plots) and diff them between the 2.3 and 3.1 runs. Most items marked <strong>[silent]</strong> in this guide don't fail tests.</li>
+<li>Keep NumPy &gt;= 2.0.2, Python &gt;= 3.11. Install <code>pyarrow</code> explicitly if you want the fast <code>str</code> dtype: pandas no longer pulls it in, and without it <code>str</code> columns are stored as Python objects (same semantics, slower).</li>
+</ul>
+<h2 id="upgrade-workflow--step-1-on-pandas-2-3-3">Step 1: on pandas 2.3.3</h2>
+<figure class="code"><figcaption>Shell</figcaption><pre class="hl"><code>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"pandas==2.3.3"</span>
+python<span class="w"> </span>-W<span class="w"> </span>error::FutureWarning<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w">      </span><span class="c1"># or: pytest -W error::FutureWarning</span></code></pre></figure>
+<p>Fix what fails (each message names the replacement). Typical ones: <code>'M' is deprecated ... use 'ME'</code>, <code>Setting an item of incompatible dtype</code>, <code>Downcasting ... is deprecated</code>, <code>The default of observed=False is deprecated</code>, <code>DataFrameGroupBy.apply operated on the grouping columns</code>, <code>The provided callable &lt;function sum&gt; is currently using ...</code>, <code>ChainedAssignmentError: behaviour will change in pandas 3.0</code>, <code>Series.__getitem__ treating keys as positions is deprecated</code>.</p>
+<h2 id="upgrade-workflow--step-2-opt-in-to-3-0-behaviour-on-2-3-3">Step 2: opt in to 3.0 behaviour on 2.3.3</h2>
+<p>Put this at the top of <code>conftest.py</code> (or the app entry point) and re-run:</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">pd</span><span class="o">.</span><span class="n">options</span><span class="o">.</span><span class="n">mode</span><span class="o">.</span><span class="n">copy_on_write</span> <span class="o">=</span> <span class="s2">"warn"</span>     <span class="c1"># first pass: warns wherever a write would behave differently</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">options</span><span class="o">.</span><span class="n">future</span><span class="o">.</span><span class="n">infer_string</span> <span class="o">=</span> <span class="kc">True</span>      <span class="c1"># str dtype for text, NaN for missing, astype(str) keeps NaN</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">options</span><span class="o">.</span><span class="n">future</span><span class="o">.</span><span class="n">no_silent_downcasting</span> <span class="o">=</span> <span class="kc">True</span></code></pre></figure>
+<ul>
+<li><code>copy_on_write = &quot;warn&quot;</code> is the only tool that finds the <strong>silent</strong> CoW cases (modifying a Series taken from a DataFrame, <code>iterrows</code> rows, views): it emits <code>FutureWarning: Setting a value on a view: behaviour will change in pandas 3.0</code>. It is noisy; fix real cases, then switch to <code>copy_on_write = True</code> to test the real 3.0 semantics.</li>
+<li><code>infer_string = True</code> makes 2.3 infer the same <code>str</code> dtype as 3.x (needs <code>pyarrow</code> for the fast storage).</li>
+<li>These options are no-ops/deprecated on 3.x (<code>mode.copy_on_write</code> has no effect; <code>future.infer_string</code> emits <code>Pandas4Warning</code>). Remove them after the upgrade.</li>
+</ul>
+<h2 id="upgrade-workflow--step-3-on-pandas-3-1-2">Step 3: on pandas 3.1.2</h2>
+<figure class="code"><figcaption>Shell</figcaption><pre class="hl"><code>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"pandas==3.1.2"</span><span class="w"> </span>pyarrow
+pytest<span class="w"> </span>-W<span class="w"> </span>error::pandas.errors.PandasChangeWarning<span class="w"> </span>-W<span class="w"> </span>error::pandas.errors.ChainedAssignmentError</code></pre></figure>
+<p>Or in <code>pyproject.toml</code>:</p>
+<figure class="code"><figcaption>TOML</figcaption><pre class="hl"><code><span class="k">[tool.pytest.ini_options]</span>
+<span class="n">filterwarnings</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="s2">"error::pandas.errors.PandasChangeWarning"</span><span class="p">,</span><span class="w">   </span><span class="c1"># all pandas deprecations (Pandas4Warning, Pandas5Warning)</span>
+<span class="w">    </span><span class="s2">"error::pandas.errors.ChainedAssignmentError"</span><span class="p">,</span>
+<span class="p">]</span></code></pre></figure>
+<ul>
+<li><code>pandas.errors.PandasChangeWarning</code> is the base class of every pandas change warning in 3.x; <code>Pandas4Warning</code> (changes in 4.0) derives from it and from <code>DeprecationWarning</code>. Python only shows <code>DeprecationWarning</code> when it is triggered directly in <code>__main__</code>; a call inside your package is silent unless you add a filter. Verified: <code>select_dtypes(include=&quot;object&quot;)</code> in an imported module printed nothing; the same line in the main script printed the warning.</li>
+<li><code>ChainedAssignmentError</code> is a plain <code>Warning</code> subclass and is always shown (it is not an exception, despite the name). It means the assignment did nothing.</li>
+<li><code>pandas.errors.PandasChangeWarning</code> does not exist on 2.x: guard the filter if the same config runs on both.</li>
+</ul>
+<h2 id="upgrade-workflow--step-4-grep-for-the-silent-patterns">Step 4: grep for the silent patterns</h2>
+<p>Run these on the code base; each hit needs a look (the regexes are approximate). In the Markdown source of this table <code>\|</code> is an escaped table pipe: type it as <code>|</code> (regex alternation).</p>
+<table>
+<thead>
+<tr>
+<th>Pattern (ripgrep)</th>
+<th>Why</th>
+<th>Read</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dtype\s*==\s*['&quot;]?(object|O)['&quot;]?|is_object_dtype|select_dtypes\(.*object</code></td>
+<td>text columns are <code>str</code> now</td>
+<td><a href="#strings">strings.md</a></td>
+</tr>
+<tr>
+<td><code>astype\((str|&quot;str&quot;|'str')\)</code></td>
+<td>missing values stay missing</td>
+<td><a href="#strings">strings.md</a></td>
+</tr>
+<tr>
+<td><code>is None|== None|isin\(\[None</code> on text columns, <code>where\(.*None\)</code>, <code>to_dict\(</code></td>
+<td><code>None</code> became <code>NaN</code> in text columns</td>
+<td><a href="#strings">strings.md</a></td>
+</tr>
+<tr>
+<td><code>\]\[.*\]\s*=[^=]</code> (two brackets then <code>=</code>), <code>\.(loc|iloc)\[.*\]\[.*\]\s*=[^=]</code></td>
+<td>chained assignment</td>
+<td><a href="#copy-on-write">copy-on-write.md</a></td>
+</tr>
+<tr>
+<td><code>\[&quot;\w+&quot;\]\.\w+\(.*inplace=True</code></td>
+<td>inplace method on a column</td>
+<td><a href="#copy-on-write">copy-on-write.md</a></td>
+</tr>
+<tr>
+<td><code>iterrows\(\)</code> followed by assignment to the row</td>
+<td>never writes back</td>
+<td><a href="#copy-on-write">copy-on-write.md</a></td>
+</tr>
+<tr>
+<td><code>astype\(['&quot;]?(int64|int)['&quot;]?\)</code> on datetimes, <code>10\*\*9</code>, <code>1e9</code>, <code>\.view\(</code></td>
+<td>unit is <code>us</code> now</td>
+<td><a href="#datetimes">datetimes.md</a></td>
+</tr>
+<tr>
+<td><code>\.tz\.zone|\.localize\(|import pytz</code></td>
+<td><code>zoneinfo</code>, not <code>pytz</code></td>
+<td><a href="#datetimes">datetimes.md</a></td>
+</tr>
+<tr>
+<td><code>agg\(np\.|transform\(np\.|apply\(np\.|agg\((sum|max|min)\)</code></td>
+<td>NumPy funcs used as-is</td>
+<td><a href="#groupby-and-reshaping">groupby-and-reshaping.md</a></td>
+</tr>
+<tr>
+<td><code>groupby\(</code> on categorical columns, <code>pivot_table\(</code></td>
+<td><code>observed=True</code> default</td>
+<td><a href="#groupby-and-reshaping">groupby-and-reshaping.md</a></td>
+</tr>
+<tr>
+<td><code>\.replace\(\{</code> mapping strings to numbers, <code>fillna\(|ffill\(|bfill\(</code> on object columns</td>
+<td>no more silent downcast</td>
+<td><a href="#dtypes-and-indexing">dtypes-and-indexing.md</a></td>
+</tr>
+<tr>
+<td><code>[a-z_]+\[\d+\]</code> on Series with non-integer index</td>
+<td>integer keys are labels</td>
+<td><a href="#dtypes-and-indexing">dtypes-and-indexing.md</a></td>
+</tr>
+<tr>
+<td><code>freq=&quot;?(M|Q|Y|H|T|S|L|U|N|A)&quot;?\b</code>, <code>resample\(&quot;(M|Q|Y|H|T)</code></td>
+<td>aliases removed (raises)</td>
+<td><a href="#datetimes">datetimes.md</a></td>
+</tr>
+</tbody>
+</table>
+<h2 id="upgrade-workflow--step-5-compare-outputs">Step 5: compare outputs</h2>
+<ul>
+<li>Diff <code>df.dtypes</code> of the important frames between runs: expect <code>object</code> -&gt; <code>str</code>, <code>datetime64[ns]</code> -&gt; <code>datetime64[us]</code>; anything else is worth a look.</li>
+<li>Diff files the code writes. CSV/Parquet text is usually identical; Parquet timestamp columns are now stored as microseconds; JSON from <code>json.dumps(df.to_dict(...))</code> may now contain <code>NaN</code> (<a href="#strings">strings.md</a>).</li>
+<li>Diff counts after filters on text columns (<code>str.contains</code> with missing values now gives <code>False</code>, see <a href="#strings">strings.md</a>) and after groupby on categoricals.</li>
+</ul>
+<h2 id="upgrade-workflow--compatibility-helpers-for-code-that-must-run-on-2-x-and-3-x">Compatibility helpers for code that must run on 2.x and 3.x</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pandas.api.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">is_string_dtype</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"name"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"x"</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="s2">"n"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">]})</span>
+<span class="n">s</span> <span class="o">=</span> <span class="n">df</span><span class="p">[</span><span class="s2">"name"</span><span class="p">]</span>
+<span class="n">ts</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">to_datetime</span><span class="p">(</span><span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="s2">"2024-01-01"</span><span class="p">]))</span>
+
+<span class="n">PANDAS3</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">pd</span><span class="o">.</span><span class="n">__version__</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"."</span><span class="p">)[</span><span class="mi">0</span><span class="p">])</span> <span class="o">&gt;=</span> <span class="mi">3</span>
+
+<span class="n">text_cols</span> <span class="o">=</span> <span class="p">[</span><span class="n">c</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">df</span><span class="o">.</span><span class="n">columns</span> <span class="k">if</span> <span class="n">is_string_dtype</span><span class="p">(</span><span class="n">df</span><span class="p">[</span><span class="n">c</span><span class="p">]</span><span class="o">.</span><span class="n">dtype</span><span class="p">)]</span>    <span class="c1"># any object column on 2.x, str/string on 3.x</span>
+<span class="c1"># not is_string_dtype(df[c]): on 2.x, passing the Series inspects values and gives False when there is a None/NaN</span>
+<span class="n">df</span><span class="o">.</span><span class="n">select_dtypes</span><span class="p">(</span><span class="n">include</span><span class="o">=</span><span class="p">[</span><span class="s2">"object"</span><span class="p">,</span> <span class="s2">"string"</span><span class="p">])</span>                          <span class="c1"># text columns on both; "str" raises on 2.x</span>
+<span class="n">s</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">na_action</span><span class="o">=</span><span class="s2">"ignore"</span><span class="p">)</span>                                          <span class="c1"># stringify, keep missing, both versions</span>
+<span class="n">s</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">object</span> <span class="k">if</span> <span class="ow">not</span> <span class="n">PANDAS3</span> <span class="k">else</span> <span class="s2">"str"</span><span class="p">)</span>                              <span class="c1"># dense text column on both</span>
+<span class="n">epoch_s</span> <span class="o">=</span> <span class="p">(</span><span class="n">ts</span> <span class="o">-</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"1970-01-01"</span><span class="p">))</span> <span class="o">//</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timedelta</span><span class="p">(</span><span class="s2">"1s"</span><span class="p">)</span>       <span class="c1"># unit-independent epoch seconds</span></code></pre></figure>
+</section>
+<section id="strings">
+<h1 id="strings--strings-the-default-str-dtype">Strings: the default <code>str</code> dtype</h1>
+<p>Read when: code touches text columns, checks dtypes, compares with <code>None</code>, calls <code>astype(str)</code>, uses <code>.str</code> methods, or serialises text columns (dict/JSON/SQL).</p>
+<h2 id="strings--what-changed-3-0">What changed (3.0)</h2>
+<ul>
+<li>Text inferred anywhere (constructors, <code>read_csv</code>, <code>read_parquet</code>, <code>read_sql</code>, <code>json_normalize</code>, <code>apply</code>/<code>map</code> returning strings, <code>astype(str)</code>, index and column labels) gets dtype <strong><code>str</code></strong> instead of <code>object</code>.</li>
+<li><code>str</code> is <code>pd.StringDtype(na_value=np.nan)</code>: PyArrow storage if <code>pyarrow</code> is installed (<code>dtype.storage == &quot;pyarrow&quot;</code>), else Python storage. Same behaviour, different speed and memory (100k short strings: 5.5 MB as <code>object</code>, 1.4 MB as <code>str</code> with PyArrow).</li>
+<li>It holds only strings and missing values. The missing value is always <code>NaN</code> (<code>float</code>), whatever you put in (<code>None</code>, <code>pd.NA</code>, <code>np.nan</code>).</li>
+<li>Mixed columns (<code>[&quot;a&quot;, 1]</code>), bytes, and columns with no inferrable values stay <code>object</code>. <code>pd.Series([])</code> is still <code>object</code>.</li>
+<li>Not to be confused with the opt-in <code>&quot;string&quot;</code> dtype (<code>pd.StringDtype()</code>, missing value <code>pd.NA</code>) and <code>pd.ArrowDtype(pa.string())</code>: see <a href="#pyarrow-backend">pyarrow-backend.md</a>.</li>
+</ul>
+<h2 id="strings--rules">Rules</h2>
+<ul>
+<li>Detect text columns with <code>pd.api.types.is_string_dtype(col.dtype)</code> or <code>col.dtype == &quot;str&quot;</code> (3.x only). <code>col.dtype == object</code> is <strong>false</strong> for text in 3.x.</li>
+<li>Select them with <code>df.select_dtypes(include=[&quot;object&quot;, &quot;string&quot;])</code> (both versions) or <code>include=&quot;str&quot;</code> (3.x only; raises <code>TypeError</code> on 2.x).</li>
+<li>Test for missing with <code>pd.isna(x)</code> / <code>s.isna()</code>, never <code>x is None</code> or <code>x == np.nan</code>.</li>
+<li>Use <code>s.map(str)</code> if you really want <code>&quot;nan&quot;</code> strings; <code>s.astype(str)</code> now keeps missing values missing.</li>
+<li>Need Python objects (<code>None</code>, mixed types, dicts) in a column? Make it <code>object</code> explicitly first: <code>s = s.astype(object)</code>.</li>
+<li>Turning results into JSON/dicts for an API: use <code>df.to_json()</code> (writes <code>null</code>), or convert missing to <code>None</code> on an <code>object</code> copy (see &quot;Getting <code>None</code> back&quot;).</li>
+</ul>
+<h2 id="strings--silent-changes">Silent changes</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>s.dtype == object</code>, <code>s.dtype == &quot;O&quot;</code>, <code>is_object_dtype(s)</code></td>
+<td><code>True</code></td>
+<td><code>False</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>df.dtypes == object</code> loops to find text columns</td>
+<td>finds them</td>
+<td>finds nothing (or only mixed columns) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>pd.Series([1.5, np.nan]).astype(str)</code></td>
+<td><code>['1.5', 'nan']</code></td>
+<td><code>['1.5', nan]</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>pd.Series([&quot;a&quot;, None], dtype=object).astype(str)</code></td>
+<td><code>['a', 'None']</code></td>
+<td><code>['a', nan]</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>(s.astype(str) == &quot;nan&quot;).sum()</code></td>
+<td>counts missing</td>
+<td>0 <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>pd.Series([&quot;a&quot;, None])[1] is None</code></td>
+<td><code>True</code></td>
+<td><code>False</code> (it is <code>nan</code>) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>[x is None for x in s]</code>, <code>s.tolist()</code></td>
+<td><code>None</code> in output</td>
+<td><code>nan</code> in output <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s.isin([np.nan])</code></td>
+<td><code>False</code> for missing</td>
+<td><code>True</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s.str.contains(&quot;a&quot;)</code> with missing values</td>
+<td><code>[True, None]</code> (<code>object</code>)</td>
+<td><code>[True, False]</code> (<code>bool</code>) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s[s.str.contains(&quot;a&quot;)]</code> with missing values</td>
+<td>raises <code>ValueError</code></td>
+<td>works; missing rows dropped <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s[~s.str.contains(&quot;a&quot;)]</code> with missing values</td>
+<td>raises <code>TypeError</code></td>
+<td>works; <strong>missing rows included</strong> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>df.to_dict(&quot;records&quot;)</code> / <code>s.to_dict()</code></td>
+<td><code>None</code></td>
+<td><code>nan</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>json.dumps(df.to_dict(&quot;records&quot;))</code></td>
+<td><code>{&quot;a&quot;: null}</code></td>
+<td><code>{&quot;a&quot;: NaN}</code> (invalid JSON) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>df.where(df.notna(), None)</code> on a text column</td>
+<td><code>None</code></td>
+<td>still <code>nan</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s.to_numpy()</code></td>
+<td><code>['a', None]</code></td>
+<td><code>['a', nan]</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>read_sql(...)</code> text column with NULL</td>
+<td><code>None</code></td>
+<td><code>nan</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s.memory_usage(deep=True)</code></td>
+<td>large</td>
+<td>~4x smaller (PyArrow)</td>
+</tr>
+<tr>
+<td><code>pd.Series([&quot;a&quot;, &quot;b&quot;]).values</code></td>
+<td><code>numpy.ndarray</code></td>
+<td><code>ArrowStringArray</code> (use <code>.to_numpy()</code>)</td>
+</tr>
+<tr>
+<td><code>pd.Categorical</code> <code>astype(str)</code> with NaN</td>
+<td><code>'nan'</code> string</td>
+<td><code>nan</code></td>
+</tr>
+<tr>
+<td><code>s.str.decode(&quot;utf8&quot;)</code></td>
+<td><code>object</code></td>
+<td><code>str</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>.str.contains</code>/<code>startswith</code>/<code>endswith</code>/<code>match</code> on <code>str</code> return a plain <code>bool</code> Series with missing -&gt; <code>False</code>. Pass <code>na=</code> to choose, and note <code>~</code> then turns missing into <code>True</code>:</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="s2">"ab"</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="s2">"cd"</span><span class="p">])</span>                  <span class="c1"># 3.x results; on 2.x the first three lines raise</span>
+<span class="n">s</span><span class="p">[</span><span class="n">s</span><span class="o">.</span><span class="n">str</span><span class="o">.</span><span class="n">contains</span><span class="p">(</span><span class="s2">"a"</span><span class="p">)]</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>              <span class="c1"># ['ab']</span>
+<span class="n">s</span><span class="p">[</span><span class="o">~</span><span class="n">s</span><span class="o">.</span><span class="n">str</span><span class="o">.</span><span class="n">contains</span><span class="p">(</span><span class="s2">"a"</span><span class="p">)]</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>             <span class="c1"># [nan, 'cd']   &lt;- missing row kept</span>
+<span class="n">s</span><span class="p">[</span><span class="o">~</span><span class="n">s</span><span class="o">.</span><span class="n">str</span><span class="o">.</span><span class="n">contains</span><span class="p">(</span><span class="s2">"a"</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">s</span><span class="o">.</span><span class="n">notna</span><span class="p">()]</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span> <span class="c1"># ['cd']</span>
+<span class="n">s</span><span class="o">.</span><span class="n">str</span><span class="o">.</span><span class="n">contains</span><span class="p">(</span><span class="s2">"a"</span><span class="p">,</span> <span class="n">na</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>        <span class="c1"># [True, True, False]</span></code></pre></figure>
+<h2 id="strings--changes-that-raise">Changes that raise</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>s[1] = 2.5</code> / <code>df.loc[0, &quot;c&quot;] = 1</code> into a <code>str</code> column</td>
+<td>silently becomes <code>object</code></td>
+<td><code>TypeError: Invalid value '2.5' for dtype 'str'</code> <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>np.issubdtype(s.dtype, np.object_)</code> and other NumPy calls given <code>s.dtype</code></td>
+<td>works</td>
+<td><code>TypeError: Cannot interpret '&lt;StringDtype(na_value=nan)&gt;' as a data type</code></td>
+</tr>
+<tr>
+<td><code>pd.Series([&quot;\ud83d&quot;])</code> (lone surrogate)</td>
+<td><code>object</code></td>
+<td><code>UnicodeEncodeError</code> with PyArrow storage; pass <code>dtype=object</code></td>
+</tr>
+<tr>
+<td><code>s.prod()</code> on strings</td>
+<td>sometimes returns a string</td>
+<td><code>TypeError</code></td>
+</tr>
+<tr>
+<td><code>select_dtypes(include=&quot;str&quot;)</code></td>
+<td><code>TypeError</code> on 2.x</td>
+<td>works on 3.x</td>
+</tr>
+</tbody>
+</table>
+<h2 id="strings--still-works-but-warns-warns">Still works, but warns <strong>[warns]</strong></h2>
+<ul>
+<li><code>select_dtypes(include=&quot;object&quot;)</code> still returns <code>str</code> columns too, with <code>Pandas4Warning</code> (&quot;For backward compatibility, 'str' dtypes are included ...&quot;). In 4.0 it will return only real <code>object</code> columns. Same for <code>exclude=&quot;object&quot;</code> (3.1).</li>
+<li><code>s.fillna(0)</code> on a <code>str</code> column returns an <code>object</code> column with <code>Pandas4Warning</code>; in 4.0 it will raise. Cast first: <code>s.astype(object).fillna(0)</code>.</li>
+<li><code>pd.options.future.infer_string = False</code> restores <code>object</code> inference in 3.x, with a <code>Pandas4Warning</code>; the option is removed in 4.0. Use only as a temporary escape hatch.</li>
+</ul>
+<h2 id="strings--unchanged-don-t-fix-these">Unchanged (don't &quot;fix&quot; these)</h2>
+<ul>
+<li><code>s == &quot;a&quot;</code> with missing values gives <code>False</code>, <code>s != &quot;a&quot;</code> gives <code>True</code> (as before).</li>
+<li><code>s + &quot;x&quot;</code>, <code>.str.upper()</code>, <code>.str.len()</code> (float64 with NaN), <code>.str.split()</code>, <code>.str.cat()</code>, groupby on text keys, <code>sum()</code> (concatenation), <code>astype(int)</code> of digit strings.</li>
+<li><code>to_csv</code>, <code>to_json</code> and <code>to_sql</code> write missing text as empty field / <code>null</code> / SQL <code>NULL</code>, as before.</li>
+<li>Regex flavour: 3.0 with PyArrow storage briefly differed from Python's <code>re</code> (<code>\d</code>/<code>\w</code>/<code>\s</code> ASCII-only, <code>$</code> before newline, <code>\u</code> escapes). 3.1 restored <code>re</code> semantics for these. If you pin 3.0.x, test regexes with non-ASCII text.</li>
+</ul>
+<h2 id="strings--getting-none-back-apis-json-databases">Getting <code>None</code> back (APIs, JSON, databases)</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"name"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"x"</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="s2">"score"</span><span class="p">:</span> <span class="p">[</span><span class="mf">1.5</span><span class="p">,</span> <span class="kc">None</span><span class="p">]})</span>
+
+<span class="c1"># 1. Let pandas write JSON: missing -&gt; null in every column</span>
+<span class="n">df</span><span class="o">.</span><span class="n">to_json</span><span class="p">(</span><span class="n">orient</span><span class="o">=</span><span class="s2">"records"</span><span class="p">)</span>                                   <span class="c1"># '[{"name":"x","score":1.5},{"name":null,"score":null}]'</span>
+
+<span class="c1"># 2. Python dicts with None (object copy first; str columns can't hold None)</span>
+<span class="n">records</span> <span class="o">=</span> <span class="n">df</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">object</span><span class="p">)</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">df</span><span class="o">.</span><span class="n">notna</span><span class="p">(),</span> <span class="kc">None</span><span class="p">)</span><span class="o">.</span><span class="n">to_dict</span><span class="p">(</span><span class="s2">"records"</span><span class="p">)</span>
+<span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">records</span><span class="p">)</span>                                            <span class="c1"># '[{"name": "x", "score": 1.5}, {"name": null, "score": null}]'</span>
+
+<span class="c1"># 3. Same, shorter (also gives object columns)</span>
+<span class="n">records</span> <span class="o">=</span> <span class="n">df</span><span class="o">.</span><span class="n">replace</span><span class="p">({</span><span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">:</span> <span class="kc">None</span><span class="p">})</span><span class="o">.</span><span class="n">to_dict</span><span class="p">(</span><span class="s2">"records"</span><span class="p">)</span></code></pre></figure>
+<h2 id="strings--writing-code-that-works-on-2-x-and-3-x">Writing code that works on 2.x and 3.x</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pandas.api.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">is_string_dtype</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"name"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"x"</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="s2">"n"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">]})</span>
+<span class="n">text_cols</span> <span class="o">=</span> <span class="p">[</span><span class="n">c</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">df</span><span class="o">.</span><span class="n">columns</span> <span class="k">if</span> <span class="n">is_string_dtype</span><span class="p">(</span><span class="n">df</span><span class="p">[</span><span class="n">c</span><span class="p">]</span><span class="o">.</span><span class="n">dtype</span><span class="p">)]</span>   <span class="c1"># ['name'] on 2.3 and 3.1</span>
+<span class="n">df</span><span class="o">.</span><span class="n">select_dtypes</span><span class="p">(</span><span class="n">include</span><span class="o">=</span><span class="p">[</span><span class="s2">"object"</span><span class="p">,</span> <span class="s2">"string"</span><span class="p">])</span><span class="o">.</span><span class="n">columns</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>       <span class="c1"># ['name'] on both</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mf">1.5</span><span class="p">,</span> <span class="kc">None</span><span class="p">])</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">na_action</span><span class="o">=</span><span class="s2">"ignore"</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>          <span class="c1"># ['1.5', nan] on both</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="s2">"a"</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"str"</span><span class="p">)</span><span class="o">.</span><span class="n">dtype</span>                              <span class="c1"># object on 2.x, str on 3.x</span></code></pre></figure>
+<p><code>dtype=&quot;str&quot;</code> in a constructor is safe on 2.x (it means <code>object</code> there), but <code>astype(&quot;str&quot;)</code> on 2.x stringifies missing values; use <code>map(str, na_action=&quot;ignore&quot;)</code> when both versions must agree.</p>
+</section>
+<section id="copy-on-write">
+<h1 id="copy-on-write--copy-on-write-writes-never-propagate-between-objects">Copy-on-Write: writes never propagate between objects</h1>
+<p>Read when: code assigns into a DataFrame/Series, uses <code>inplace=True</code>, writes into a column it selected, mutates NumPy arrays obtained from pandas, or relied on <code>SettingWithCopyWarning</code>.</p>
+<h2 id="copy-on-write--the-rule-3-0">The rule (3.0)</h2>
+<p>Every object you get from another one (a column <code>df[&quot;a&quot;]</code>, a slice, <code>df[mask]</code>, <code>df.loc[...]</code>, a row from <code>iterrows()</code>, the result of any method) <strong>behaves as a copy</strong>. Writing to it never changes the parent, and writing to the parent never changes it. pandas shares memory underneath and copies lazily on the first write, so this is not slower. The only way to change <code>df</code> is to write to <code>df</code> itself in one step: <code>df.loc[rows, cols] = value</code>, <code>df[&quot;col&quot;] = new_series</code>, <code>df.iloc[i, j] = value</code>.</p>
+<p><code>SettingWithCopyWarning</code> is gone, <code>mode.copy_on_write</code> no longer does anything, and defensive <code>.copy()</code> calls are no longer needed (they still work; they just copy eagerly).</p>
+<h2 id="copy-on-write--rules">Rules</h2>
+<ul>
+<li>Update a subset of a column: <code>df.loc[mask, &quot;col&quot;] = value</code>. By position: <code>df.iloc[i, df.columns.get_loc(&quot;col&quot;)] = value</code>.</li>
+<li>Replace a column with a method result: <code>df[&quot;col&quot;] = df[&quot;col&quot;].fillna(0)</code>. Not <code>df[&quot;col&quot;].fillna(0, inplace=True)</code>.</li>
+<li>Several columns at once with <code>inplace</code>: call it on the DataFrame: <code>df.fillna({&quot;a&quot;: 0, &quot;b&quot;: 1}, inplace=True)</code>, <code>df.replace({&quot;a&quot;: {1: 5}}, inplace=True)</code>.</li>
+<li>Functions that modify a column must <strong>return</strong> it and the caller must assign: <code>df[&quot;a&quot;] = clean(df[&quot;a&quot;])</code>.</li>
+<li>Need a writable NumPy array? <code>arr = s.to_numpy(copy=True)</code> (or <code>.copy()</code>); arrays from <code>to_numpy()</code>/<code>.values</code> are read-only when they share memory.</li>
+<li>Don't keep extra references to intermediate frames you'll write to; reassign (<code>df = df.reset_index()</code>) so pandas can skip the copy.</li>
+<li>Prefer reassignment over <code>inplace=True</code>; in 3.1 <code>inplace</code> is deprecated on methods that never worked in place.</li>
+</ul>
+<h2 id="copy-on-write--silent-changes">Silent changes</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>s = df[&quot;a&quot;]; s.iloc[0] = 100</code></td>
+<td><code>df</code> changed too</td>
+<td><code>df</code> unchanged; <strong>no warning</strong> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>def f(col): col.iloc[0] = 0</code> then <code>f(df[&quot;a&quot;])</code></td>
+<td><code>df</code> changed</td>
+<td>unchanged, no warning <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>for i, row in df.iterrows(): row[&quot;a&quot;] = 0</code></td>
+<td><code>df</code> changed (single-dtype frames)</td>
+<td>unchanged, no warning <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>sub = df[:2]; sub.iloc[0, 0] = 99</code></td>
+<td><code>df</code> changed, <code>SettingWithCopyWarning</code></td>
+<td>unchanged, no warning <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>arr = np.array([1, 2, 3]); s = pd.Series(arr); arr[0] = 100</code></td>
+<td><code>s</code> changed</td>
+<td><code>s</code> unchanged (constructors copy NumPy input) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>df[&quot;a&quot;].attrs[&quot;unit&quot;] = &quot;m&quot;</code></td>
+<td>kept on later <code>df[&quot;a&quot;]</code></td>
+<td>lost: each <code>df[&quot;a&quot;]</code> is a new object <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>df.fillna(0, inplace=True)</code> return value</td>
+<td><code>None</code></td>
+<td><code>df</code> itself (also <code>replace</code>, <code>ffill</code>, <code>bfill</code>, <code>interpolate</code>, <code>where</code>, <code>mask</code>, <code>clip</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>The first three are the dangerous ones: the old code relied on a view and nothing tells you it stopped working. The <code>copy_on_write = &quot;warn&quot;</code> mode in pandas 2.3 is the only automated way to find them (<a href="#upgrade-workflow">upgrade-workflow.md</a>).</p>
+<h2 id="copy-on-write--chained-assignment-no-effect-but-a-warning">Chained assignment: no effect, but a warning</h2>
+<p>These do nothing in 3.x. pandas prints <code>ChainedAssignmentError</code> (a <code>Warning</code>, shown by default; the code continues):</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>df[&quot;foo&quot;][df[&quot;bar&quot;] &gt; 5] = 100</code></td>
+<td>updates <code>df</code> (+<code>FutureWarning</code>)</td>
+<td><code>df</code> unchanged</td>
+</tr>
+<tr>
+<td><code>df[&quot;foo&quot;].iloc[0] = 100</code></td>
+<td>updates</td>
+<td>unchanged</td>
+</tr>
+<tr>
+<td><code>df.loc[&quot;x&quot;][&quot;a&quot;] = 50</code></td>
+<td>updates</td>
+<td>unchanged</td>
+</tr>
+<tr>
+<td><code>df[&quot;foo&quot;].fillna(0, inplace=True)</code> (also <code>replace</code>, <code>clip</code>, <code>update</code>, <code>interpolate</code>, ...)</td>
+<td>updates</td>
+<td>unchanged</td>
+</tr>
+</tbody>
+</table>
+<p>Fixes:</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"foo"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="s2">"bar"</span><span class="p">:</span> <span class="p">[</span><span class="mi">4</span><span class="p">,</span> <span class="mi">5</span><span class="p">,</span> <span class="mi">6</span><span class="p">]},</span> <span class="n">index</span><span class="o">=</span><span class="p">[</span><span class="s2">"x"</span><span class="p">,</span> <span class="s2">"y"</span><span class="p">,</span> <span class="s2">"z"</span><span class="p">])</span>
+
+<span class="n">df</span><span class="o">.</span><span class="n">loc</span><span class="p">[</span><span class="n">df</span><span class="p">[</span><span class="s2">"bar"</span><span class="p">]</span> <span class="o">&gt;</span> <span class="mi">5</span><span class="p">,</span> <span class="s2">"foo"</span><span class="p">]</span> <span class="o">=</span> <span class="mi">100</span>                 <span class="c1"># was df["foo"][df["bar"] &gt; 5] = 100</span>
+<span class="n">df</span><span class="o">.</span><span class="n">iloc</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="n">df</span><span class="o">.</span><span class="n">columns</span><span class="o">.</span><span class="n">get_loc</span><span class="p">(</span><span class="s2">"foo"</span><span class="p">)]</span> <span class="o">=</span> <span class="mi">100</span>        <span class="c1"># was df["foo"].iloc[0] = 100</span>
+<span class="n">df</span><span class="o">.</span><span class="n">loc</span><span class="p">[</span><span class="s2">"x"</span><span class="p">,</span> <span class="s2">"bar"</span><span class="p">]</span> <span class="o">=</span> <span class="mi">50</span>                            <span class="c1"># was df.loc["x"]["bar"] = 50</span>
+<span class="n">df</span><span class="p">[</span><span class="s2">"foo"</span><span class="p">]</span> <span class="o">=</span> <span class="n">df</span><span class="p">[</span><span class="s2">"foo"</span><span class="p">]</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="n">upper</span><span class="o">=</span><span class="mi">50</span><span class="p">)</span>               <span class="c1"># was df["foo"].clip(upper=50, inplace=True)</span>
+<span class="n">df</span><span class="o">.</span><span class="n">fillna</span><span class="p">({</span><span class="s2">"foo"</span><span class="p">:</span> <span class="mi">0</span><span class="p">},</span> <span class="n">inplace</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>                <span class="c1"># inplace on the frame itself is fine</span>
+<span class="n">df</span><span class="p">[</span><span class="s2">"foo"</span><span class="p">]</span> <span class="o">=</span> <span class="n">df</span><span class="p">[</span><span class="s2">"foo"</span><span class="p">]</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">df</span><span class="p">[</span><span class="s2">"bar"</span><span class="p">]</span> <span class="o">&lt;</span> <span class="mi">6</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>      <span class="c1"># conditional replace of a whole column</span></code></pre></figure>
+<p>To make the warning an error everywhere (recommended in tests): <code>warnings.filterwarnings(&quot;error&quot;, category=pd.errors.ChainedAssignmentError)</code>.</p>
+<h2 id="copy-on-write--read-only-arrays-raises">Read-only arrays <strong>[raises]</strong></h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">])</span>
+<span class="n">arr</span> <span class="o">=</span> <span class="n">s</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">()</span>
+<span class="n">arr</span><span class="o">.</span><span class="n">flags</span><span class="o">.</span><span class="n">writeable</span>            <span class="c1"># False in 3.x (True in 2.x)</span>
+<span class="c1"># arr[0] = 9                   # ValueError: assignment destination is read-only</span>
+
+<span class="n">arr</span> <span class="o">=</span> <span class="n">s</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">copy</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>    <span class="c1"># independent, writable</span>
+<span class="n">arr</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="mi">9</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"a"</span><span class="p">:</span> <span class="p">[</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">]})</span>
+<span class="c1"># np.multiply(df["a"].values, 2, out=df["a"].values)   # ValueError: output array is read-only</span>
+<span class="n">df</span><span class="p">[</span><span class="s2">"a"</span><span class="p">]</span> <span class="o">=</span> <span class="n">df</span><span class="p">[</span><span class="s2">"a"</span><span class="p">]</span> <span class="o">*</span> <span class="mi">2</span>          <span class="c1"># do it the pandas way</span></code></pre></figure>
+<p><code>df.values</code> / <code>df.to_numpy()</code> is read-only when the frame is a single block of one dtype; mixed-dtype frames already return a fresh copy. In 3.1 <code>Index.values</code> and <code>Index.array</code> are read-only for every dtype. Forcing <code>arr.flags.writeable = True</code> works but writes into the pandas object behind its back: don't.</p>
+<h2 id="copy-on-write--inplace-in-3-1-warns"><code>inplace</code> in 3.1 <strong>[warns]</strong></h2>
+<ul>
+<li>Deprecated (emits <code>Pandas4Warning</code>, removed later): <code>drop</code>, <code>rename</code>, <code>rename_axis</code>, <code>reset_index</code>, <code>set_index</code>, <code>dropna</code>, <code>drop_duplicates</code>, <code>sort_values</code>, <code>sort_index</code>, <code>eval</code>, <code>query</code>. They always made a new object anyway. Write <code>df = df.dropna()</code>.</li>
+<li>Kept: <code>fillna</code>, <code>replace</code>, <code>ffill</code>, <code>bfill</code>, <code>interpolate</code>, <code>where</code>, <code>mask</code>, <code>clip</code>, <code>update</code> (they can really write in place). Since 3.0 they return the object instead of <code>None</code>.</li>
+<li>The <code>copy=</code> keyword of <code>astype</code>, <code>rename</code>, <code>reindex</code>, <code>merge</code>, <code>align</code>, <code>set_axis</code>, <code>transpose</code>, <code>tz_localize</code>, <code>tz_convert</code>, <code>infer_objects</code>, <code>truncate</code>, <code>swaplevel</code>, <code>to_period</code>, <code>to_timestamp</code>, <code>reindex_like</code> has no effect and is deprecated: delete it.</li>
+<li><code>pd.options.mode.copy_on_write</code> and <code>mode.chained_assignment</code> are deprecated no-ops.</li>
+</ul>
+</section>
+<section id="datetimes">
+<h1 id="datetimes--datetimes-units-time-zones-offsets-parsing">Datetimes: units, time zones, offsets, parsing</h1>
+<p>Read when: code converts datetimes to/from integers, depends on <code>datetime64[ns]</code>, uses <code>pytz</code> objects, adds <code>Day</code> offsets across DST, uses frequency strings, or parses dates.</p>
+<h2 id="datetimes--resolution-microseconds-by-default">Resolution: microseconds by default</h2>
+<p>In 2.x almost every datetime/timedelta was <code>datetime64[ns]</code>. In 3.x pandas infers a unit:</p>
+<table>
+<thead>
+<tr>
+<th>Input</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>strings (<code>to_datetime</code>, <code>read_csv(parse_dates=)</code>, <code>Timestamp(&quot;...&quot;)</code>)</td>
+<td><code>ns</code></td>
+<td><code>us</code>; <code>ns</code> only if the string has 7-9 fractional digits</td>
+</tr>
+<tr>
+<td><code>datetime.datetime</code> objects, <code>pd.Series([dt])</code></td>
+<td><code>ns</code></td>
+<td><code>us</code></td>
+</tr>
+<tr>
+<td><code>np.datetime64</code> values</td>
+<td><code>ns</code></td>
+<td>their own unit (capped to <code>s</code>..<code>ns</code>)</td>
+</tr>
+<tr>
+<td>numbers with <code>unit=</code> (<code>to_datetime(x, unit=&quot;s&quot;)</code>, <code>to_timedelta</code>)</td>
+<td><code>ns</code></td>
+<td><code>us</code> (3.1; 3.0 used the input unit). Floats can still give <code>ns</code></td>
+</tr>
+<tr>
+<td>integers without <code>unit</code> (<code>to_datetime(1700000000000000000)</code>)</td>
+<td><code>ns</code></td>
+<td><code>ns</code> (they are nanoseconds)</td>
+</tr>
+<tr>
+<td><code>date_range</code>, <code>timedelta_range</code></td>
+<td><code>ns</code></td>
+<td>inferred from start/end/freq, usually <code>us</code></td>
+</tr>
+<tr>
+<td><code>read_parquet</code></td>
+<td><code>ns</code></td>
+<td>the unit stored in the file: <code>us</code> for files written by 3.x, <code>ns</code> for files written by 2.x</td>
+</tr>
+</tbody>
+</table>
+<p>Benefit: dates outside 1677-2262 now work (<code>pd.to_datetime([&quot;2300-01-01&quot;])</code> raised <code>OutOfBoundsDatetime</code> in 2.x).</p>
+<h3 id="datetimes--what-breaks-silently-integer-conversion-silent">What breaks silently: integer conversion <strong>[silent]</strong></h3>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">to_datetime</span><span class="p">(</span><span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="s2">"2024-01-01"</span><span class="p">]))</span>       <span class="c1"># datetime64[us] in 3.x</span>
+<span class="n">s</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"int64"</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>        <span class="c1"># 2.3: [1704067200000000000]   3.1: [1704067200000000]  (us, not ns)</span>
+<span class="p">(</span><span class="n">s</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"int64"</span><span class="p">)</span> <span class="o">//</span> <span class="mi">10</span><span class="o">**</span><span class="mi">9</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>   <span class="c1"># 2.3: [1704067200]      3.1: [1704067]  &lt;- wrong epoch seconds</span></code></pre></figure>
+<p>Same for <code>DatetimeIndex.asi8</code>, <code>s.to_numpy()</code> (now <code>datetime64[us]</code>), <code>Timestamp._value</code>, <code>Period.end_time</code> (<code>...59.999999</code> instead of <code>...59.999999999</code>), sub-microsecond <code>Timedelta</code> arithmetic on <code>us</code> data (<code>to_timedelta([1], unit=&quot;s&quot;) / 3</code> gives <code>0.333333</code> s, not <code>0.333333333</code>).</p>
+<p>Unit-independent replacements (same result on 2.x and 3.x):</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">to_datetime</span><span class="p">(</span><span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="s2">"2024-01-01"</span><span class="p">]))</span>
+<span class="n">epoch_s</span>  <span class="o">=</span> <span class="p">(</span><span class="n">s</span> <span class="o">-</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"1970-01-01"</span><span class="p">))</span> <span class="o">//</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timedelta</span><span class="p">(</span><span class="s2">"1s"</span><span class="p">)</span>     <span class="c1"># [1704067200]</span>
+<span class="n">epoch_ms</span> <span class="o">=</span> <span class="p">(</span><span class="n">s</span> <span class="o">-</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"1970-01-01"</span><span class="p">))</span> <span class="o">//</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timedelta</span><span class="p">(</span><span class="s2">"1ms"</span><span class="p">)</span>
+<span class="n">epoch_ns</span> <span class="o">=</span> <span class="n">s</span><span class="o">.</span><span class="n">dt</span><span class="o">.</span><span class="n">as_unit</span><span class="p">(</span><span class="s2">"ns"</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"int64"</span><span class="p">)</span>                         <span class="c1"># force the unit first</span>
+<span class="n">secs</span>     <span class="o">=</span> <span class="n">s</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"datetime64[s]"</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"int64"</span><span class="p">)</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"2024-01-01"</span><span class="p">)</span><span class="o">.</span><span class="n">value</span>                                      <span class="c1"># .value is always ns</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"2024-01-01"</span><span class="p">)</span><span class="o">.</span><span class="n">timestamp</span><span class="p">()</span>                                <span class="c1"># float seconds</span></code></pre></figure>
+<p>To keep <code>ns</code> everywhere (e.g. to match stored data or another system): <code>s.dt.as_unit(&quot;ns&quot;)</code>, <code>pd.to_datetime(x).as_unit(&quot;ns&quot;)</code>, <code>pd.date_range(..., unit=&quot;ns&quot;)</code>. <code>Series.view(&quot;int64&quot;)</code> was removed (use <code>astype</code>).</p>
+<h3 id="datetimes--mixed-units-are-fine">Mixed units are fine</h3>
+<p>Merging/joining/comparing <code>datetime64[us]</code> with <code>datetime64[ns]</code> works (keys match); <code>concat</code> gives the finer unit. Exact <code>dtype</code> checks are not fine: <code>df.t.dtype == &quot;datetime64[ns]&quot;</code> is now <code>False</code>. Use <code>pd.api.types.is_datetime64_any_dtype(s.dtype)</code>. In 3.1 <code>select_dtypes(include=&quot;datetime64[ns]&quot;)</code> selects <strong>only</strong> <code>ns</code> columns; use <code>&quot;datetime64&quot;</code> or <code>&quot;datetime&quot;</code> for all.</p>
+<h2 id="datetimes--time-zones-zoneinfo-not-pytz">Time zones: <code>zoneinfo</code>, not <code>pytz</code></h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pd.Timestamp(&quot;2024-01-01&quot;, tz=&quot;Europe/Berlin&quot;).tz</code></td>
+<td><code>pytz</code> object</td>
+<td><code>zoneinfo.ZoneInfo('Europe/Berlin')</code></td>
+</tr>
+<tr>
+<td><code>ts.tz.zone</code></td>
+<td><code>'Europe/Berlin'</code></td>
+<td><code>AttributeError</code> (use <code>str(ts.tz)</code> or <code>ts.tz.key</code>) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>ts.tz.localize(naive_dt)</code></td>
+<td>works</td>
+<td><code>AttributeError</code> (use <code>pd.Timestamp(naive).tz_localize(tz)</code> or <code>naive.replace(tzinfo=ZoneInfo(...))</code>) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td>ambiguous/nonexistent DST times</td>
+<td><code>pytz</code> exceptions</td>
+<td><code>ValueError</code></td>
+</tr>
+<tr>
+<td><code>&quot;UTC&quot;</code></td>
+<td><code>pytz.UTC</code> / <code>datetime.timezone.utc</code></td>
+<td><code>datetime.timezone.utc</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>pytz</code> is no longer installed with pandas; <code>import pytz</code> fails in a fresh environment unless you depend on it. Passing <code>pytz</code> objects to pandas still works. <code>dateutil</code> zones (<code>&quot;dateutil/US/Pacific&quot;</code>) need pandas &gt;= 3.1.1 with python-dateutil &gt;= 3.0.</p>
+<h2 id="datetimes--day-is-a-calendar-day-across-dst-silent"><code>Day</code> is a calendar day across DST <strong>[silent]</strong></h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">ts</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"2025-03-08 08:00"</span><span class="p">,</span> <span class="n">tz</span><span class="o">=</span><span class="s2">"US/Eastern"</span><span class="p">)</span>
+<span class="n">ts</span> <span class="o">+</span> <span class="n">pd</span><span class="o">.</span><span class="n">offsets</span><span class="o">.</span><span class="n">Day</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>      <span class="c1"># 2.3: 2025-03-09 09:00-04:00   3.1: 2025-03-09 08:00-04:00</span>
+<span class="n">ts</span> <span class="o">+</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timedelta</span><span class="p">(</span><span class="n">days</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>   <span class="c1"># both: 2025-03-09 09:00-04:00  (exact 24 h)</span></code></pre></figure>
+<p>Use <code>Timedelta(hours=24)</code> for elapsed time, <code>Day</code>/<code>&quot;D&quot;</code> for wall-clock days. <code>Day(1) == Hour(24)</code> is now <code>False</code>, and adding <code>Day</code> can land on a nonexistent/ambiguous local time and raise.</p>
+<h2 id="datetimes--frequency-aliases-removed-raises">Frequency aliases removed <strong>[raises]</strong></h2>
+<p><code>ValueError: Invalid frequency: M</code> and similar. Rename:</p>
+<table>
+<thead>
+<tr>
+<th>Removed</th>
+<th>Use</th>
+<th>Removed</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>M</code></td>
+<td><code>ME</code> (month end)</td>
+<td><code>H</code></td>
+<td><code>h</code></td>
+</tr>
+<tr>
+<td><code>Q</code></td>
+<td><code>QE</code></td>
+<td><code>BH</code>, <code>CBH</code></td>
+<td><code>bh</code>, <code>cbh</code></td>
+</tr>
+<tr>
+<td><code>Y</code>, <code>A</code></td>
+<td><code>YE</code></td>
+<td><code>T</code></td>
+<td><code>min</code></td>
+</tr>
+<tr>
+<td><code>BM</code>, <code>SM</code>, <code>CBM</code></td>
+<td><code>BME</code>, <code>SME</code>, <code>CBME</code></td>
+<td><code>S</code></td>
+<td><code>s</code></td>
+</tr>
+<tr>
+<td><code>BQ</code>, <code>BY</code>, <code>BA</code></td>
+<td><code>BQE</code>, <code>BYE</code>, <code>BYE</code></td>
+<td><code>L</code></td>
+<td><code>ms</code></td>
+</tr>
+<tr>
+<td><code>AS</code>, <code>BAS</code></td>
+<td><code>YS</code>, <code>BYS</code></td>
+<td><code>U</code>, <code>N</code></td>
+<td><code>us</code>, <code>ns</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>MS</code>, <code>QS</code>, <code>YS</code>, <code>D</code>, <code>W</code>, <code>B</code> are unchanged. Lowercase <code>d</code>, <code>w</code>, <code>b</code> warn (use upper case). As <code>Timedelta</code>/<code>to_timedelta</code> units, <code>&quot;T&quot;</code>, <code>&quot;L&quot;</code>, <code>&quot;U&quot;</code>, <code>&quot;N&quot;</code> raise and <code>&quot;H&quot;</code>, <code>&quot;S&quot;</code> still work with a <code>Pandas4Warning</code>; use <code>&quot;h&quot;</code>, <code>&quot;min&quot;</code>, <code>&quot;s&quot;</code>, <code>&quot;ms&quot;</code>, <code>&quot;us&quot;</code>, <code>&quot;ns&quot;</code>. These apply to <code>resample</code>, <code>date_range</code>, <code>asfreq</code>, <code>to_period</code>, <code>Grouper(freq=)</code>, <code>rolling(&quot;...&quot;)</code>.</p>
+<h2 id="datetimes--parsing">Parsing</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>to_datetime([...], errors=&quot;ignore&quot;)</code></td>
+<td>returns input</td>
+<td><code>ValueError</code> (use <code>errors=&quot;coerce&quot;</code> or try/except) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td>strings with different UTC offsets</td>
+<td><code>object</code> Index + warning</td>
+<td><code>ValueError: Mixed timezones detected</code> (pass <code>utc=True</code>) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>to_datetime([&quot;1700000000&quot;], unit=&quot;s&quot;)</code> (numeric strings)</td>
+<td>epoch seconds</td>
+<td>parsed as a date string -&gt; error (convert with <code>pd.to_numeric</code> first) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>read_csv(..., date_parser=f)</code>, <code>infer_datetime_format=</code>, <code>keep_date_col=</code>, <code>parse_dates=[[&quot;d&quot;, &quot;t&quot;]]</code></td>
+<td>warnings</td>
+<td><code>TypeError</code> (use <code>date_format=</code>, or combine columns then <code>to_datetime</code>) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>pd.Timestamp(datetime(2020,12,31), hour=5)</code></td>
+<td>silently ignored <code>hour</code></td>
+<td><code>ValueError</code> (3.1) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>pd.Timedelta(&quot;3:25:00 PM&quot;)</code></td>
+<td>3 h 25 min (PM dropped)</td>
+<td><code>ValueError</code> (3.1) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td>unrecognised time zone in a string</td>
+<td>silently local</td>
+<td><code>ValueError</code></td>
+</tr>
+</tbody>
+</table>
+<p>Unchanged: the format is still inferred from the <strong>first</strong> non-missing value; mixed formats raise unless <code>format=&quot;mixed&quot;</code> or <code>format=&quot;ISO8601&quot;</code>.</p>
+<h2 id="datetimes--other-datetime-changes">Other datetime changes</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>s.dt.to_pydatetime()</code></td>
+<td><code>ndarray</code></td>
+<td><code>Series</code> of <code>datetime</code></td>
+</tr>
+<tr>
+<td><code>pd.Timedelta(nanoseconds=999).total_seconds()</code></td>
+<td><code>0.0</code></td>
+<td><code>9.99e-07</code> (3.1)</td>
+</tr>
+<tr>
+<td><code>tz_aware_series.values</code></td>
+<td><code>datetime64</code> ndarray in UTC</td>
+<td>same, plus <code>Pandas4Warning</code>; use <code>.dt.tz_convert(None).to_numpy()</code> or <code>.array</code> <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td><code>pd.infer_freq(...)</code>, <code>idx.inferred_freq</code></td>
+<td><code>'D'</code></td>
+<td><code>'D'</code> + <code>Pandas4Warning</code> (will return an offset; set <code>pd.set_option(&quot;future.infer_freq_returns_offset&quot;, True)</code>) <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td>slicing a <code>DatetimeIndex</code> with <code>datetime.date</code></td>
+<td>works</td>
+<td>works + <code>Pandas4Warning</code> (use <code>pd.Timestamp(d)</code>) <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td><code>df.to_json()</code> with datetimes</td>
+<td>epoch ms</td>
+<td>epoch ms + <code>Pandas4Warning</code> (pass <code>date_format=&quot;iso&quot;</code> or <code>&quot;epoch&quot;</code> explicitly) <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td><code>Timestamp.utcnow()</code>, <code>utcfromtimestamp()</code></td>
+<td>ok</td>
+<td>deprecated: <code>Timestamp.now(&quot;UTC&quot;)</code>, <code>Timestamp.fromtimestamp(t, &quot;UTC&quot;)</code></td>
+</tr>
+<tr>
+<td><code>dayofweek</code>, <code>dayofyear</code>, <code>daysinmonth</code>, <code>weekday</code> properties</td>
+<td>ok</td>
+<td>deprecated (3.1): <code>day_of_week</code>, <code>day_of_year</code>, <code>days_in_month</code></td>
+</tr>
+<tr>
+<td><code>&quot;2014Q2&quot;</code> parsed as a date</td>
+<td>ok</td>
+<td>deprecated (3.1): use <code>pd.Period(&quot;2014Q2&quot;)</code></td>
+</tr>
+<tr>
+<td><code>DataFrame.first(&quot;1D&quot;)</code> / <code>.last(...)</code></td>
+<td>warning</td>
+<td>removed: <code>df.loc[df.index &lt; df.index[0] + pd.Timedelta(&quot;1D&quot;)]</code></td>
+</tr>
+<tr>
+<td><code>resample(kind=...)</code>, <code>rolling(axis=...)</code>, <code>groupby(axis=...)</code></td>
+<td>warning</td>
+<td><code>TypeError</code></td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="dtypes-and-indexing">
+<h1 id="dtypes-and-indexing--dtypes-and-indexing-no-upcasting-no-silent-downcasting-label-based">Dtypes and indexing: no upcasting, no silent downcasting, label-based <code>[]</code></h1>
+<p>Read when: code sets values into existing columns, relies on <code>replace</code>/<code>fillna</code>/<code>ffill</code> producing numbers, uses nullable dtypes (<code>Int64</code>, <code>Float64</code>), or indexes a Series with <code>s[0]</code>/<code>s[a:b]</code>.</p>
+<h2 id="dtypes-and-indexing--setting-a-value-of-another-dtype-raises-pdep-6-raises">Setting a value of another dtype raises (PDEP-6) <strong>[raises]</strong></h2>
+<p>In 2.x, writing an incompatible value into part of a column silently changed the column's dtype (with a <code>FutureWarning</code> in 2.1+). In 3.x it raises <code>TypeError: Invalid value ... for dtype ...</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>s = pd.Series([1, 2, 3]); s[0] = 1.5</code></td>
+<td>becomes <code>float64</code></td>
+<td><code>TypeError</code></td>
+</tr>
+<tr>
+<td><code>df.loc[0, &quot;a&quot;] = &quot;x&quot;</code> (int column)</td>
+<td>becomes <code>object</code></td>
+<td><code>TypeError</code></td>
+</tr>
+<tr>
+<td><code>df.loc[:, &quot;a&quot;] = [1.5, 2.5]</code> (int column)</td>
+<td>becomes <code>float64</code></td>
+<td><code>TypeError</code></td>
+</tr>
+<tr>
+<td><code>s[1] = 2.5</code> (<code>str</code> column)</td>
+<td>becomes <code>object</code></td>
+<td><code>TypeError</code></td>
+</tr>
+<tr>
+<td><code>s[0] = np.nan</code> (int column)</td>
+<td><code>float64</code></td>
+<td><code>float64</code> (still allowed)</td>
+</tr>
+<tr>
+<td><code>df[&quot;a&quot;] = [1.5, 2.5]</code> (whole-column assignment)</td>
+<td>new dtype</td>
+<td>new dtype (allowed: it replaces the column)</td>
+</tr>
+</tbody>
+</table>
+<p>Fix: cast first (<code>df[&quot;a&quot;] = df[&quot;a&quot;].astype(&quot;float64&quot;)</code>, <code>.astype(object)</code>), or assign the whole column. Exception kept: putting <code>NaN</code> into an int column still upcasts to <code>float64</code>.</p>
+<p>Deprecated in 3.1 <strong>[warns]</strong>: the same silent upcasting when <strong>adding</strong> a new row/label (<code>s.loc[&quot;new&quot;] = &quot;x&quot;</code> on an int Series), <code>reindex(fill_value=...)</code> and <code>shift(fill_value=...)</code>/<code>unstack(fill_value=...)</code> with a value the dtype can't hold, <code>fillna</code> with an incompatible value, and <code>s.at[&quot;missing_key&quot;] = v</code> (use <code>.loc</code>).</p>
+<h2 id="dtypes-and-indexing--no-more-silent-downcasting-silent">No more silent downcasting <strong>[silent]</strong></h2>
+<p>2.x quietly converted <code>object</code> results back to numbers after <code>replace</code>, <code>fillna</code>, <code>ffill</code>, <code>bfill</code>, <code>where</code>, <code>mask</code>, <code>clip</code>, <code>interpolate</code>. 3.x keeps the dtype the operation produced.</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"ans"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"yes"</span><span class="p">,</span> <span class="s2">"no"</span><span class="p">],</span> <span class="s2">"n"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">]})</span>
+<span class="n">df</span><span class="p">[</span><span class="s2">"ans"</span><span class="p">]</span> <span class="o">=</span> <span class="n">df</span><span class="p">[</span><span class="s2">"ans"</span><span class="p">]</span><span class="o">.</span><span class="n">replace</span><span class="p">({</span><span class="s2">"yes"</span><span class="p">:</span> <span class="mi">1</span><span class="p">,</span> <span class="s2">"no"</span><span class="p">:</span> <span class="mi">0</span><span class="p">})</span>
+<span class="n">df</span><span class="p">[</span><span class="s2">"ans"</span><span class="p">]</span><span class="o">.</span><span class="n">dtype</span>                          <span class="c1"># 2.3: int64    3.1: object</span>
+<span class="n">df</span><span class="o">.</span><span class="n">select_dtypes</span><span class="p">(</span><span class="s2">"number"</span><span class="p">)</span><span class="o">.</span><span class="n">columns</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>    <span class="c1"># 2.3: ['ans', 'n']   3.1: ['n']   &lt;- column silently skipped</span>
+<span class="n">df</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">numeric_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="o">.</span><span class="n">index</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>     <span class="c1"># 2.3: ['ans', 'n']   3.1: ['n']</span>
+
+<span class="n">raw</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="s2">"yes"</span><span class="p">,</span> <span class="s2">"no"</span><span class="p">])</span>
+<span class="n">raw</span><span class="o">.</span><span class="n">replace</span><span class="p">({</span><span class="s2">"yes"</span><span class="p">:</span> <span class="mi">1</span><span class="p">,</span> <span class="s2">"no"</span><span class="p">:</span> <span class="mi">0</span><span class="p">})</span><span class="o">.</span><span class="n">infer_objects</span><span class="p">()</span><span class="o">.</span><span class="n">dtype</span>   <span class="c1"># fix: int64 on both versions</span>
+<span class="n">raw</span><span class="o">.</span><span class="n">map</span><span class="p">({</span><span class="s2">"yes"</span><span class="p">:</span> <span class="mi">1</span><span class="p">,</span> <span class="s2">"no"</span><span class="p">:</span> <span class="mi">0</span><span class="p">})</span><span class="o">.</span><span class="n">dtype</span>                       <span class="c1"># or map: int64 on both versions</span></code></pre></figure>
+<p>Same for <code>pd.Series([1, None], dtype=object).fillna(0)</code> / <code>.ffill()</code>: <code>int64</code> in 2.3, <code>object</code> in 3.1. Add <code>.infer_objects()</code> or <code>.astype(...)</code> after any <code>replace</code>/<code>fillna</code>/<code>ffill</code> that is meant to produce numbers, then check <code>df.dtypes</code>. <code>object</code> numeric columns still sum, but are slow, are skipped by <code>numeric_only=True</code> and <code>select_dtypes(&quot;number&quot;)</code>, and break NumPy/sklearn code.</p>
+<h2 id="dtypes-and-indexing--series-with-integers-is-always-by-label-raises-silent"><code>Series[...]</code> with integers is always by label <strong>[raises]/[silent]</strong></h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>s = pd.Series([10, 20, 30], index=[&quot;a&quot;, &quot;b&quot;, &quot;c&quot;]); s[0]</code></td>
+<td><code>10</code> (positional fallback + warning)</td>
+<td><code>KeyError: 0</code> <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>s[0]</code> with integer index <code>[2, 1, 0]</code></td>
+<td><code>30</code> (label)</td>
+<td><code>30</code> (label, unchanged)</td>
+</tr>
+<tr>
+<td><code>s[1:2]</code> with float index <code>[1.0, 2.0, 3.0]</code></td>
+<td>label slice -&gt; <code>[10, 20]</code></td>
+<td><strong>positional</strong> slice -&gt; <code>[20]</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s[1:2]</code> with integer or string index</td>
+<td>positional</td>
+<td>positional (unchanged)</td>
+</tr>
+</tbody>
+</table>
+<p>Rule: use <code>s.iloc[0]</code> for positions and <code>s.loc[key]</code> for labels. Never <code>s[int]</code>.</p>
+<p>Also gone: <code>int(s)</code>, <code>float(s)</code> on a 1-element Series (<code>TypeError</code>; use <code>int(s.iloc[0])</code>), <code>s.bool()</code> / <code>df.bool()</code>, <code>s.ravel()</code>, <code>s.view()</code>.</p>
+<h2 id="dtypes-and-indexing--nan-and-na-in-nullable-and-pyarrow-dtypes-silent"><code>NaN</code> and <code>NA</code> in nullable and PyArrow dtypes <strong>[silent]</strong></h2>
+<p>For <code>Float64</code>, <code>Int64</code>, <code>boolean</code> (NumPy-nullable) and all <code>[pyarrow]</code> dtypes, <code>NaN</code> is now treated as missing everywhere, including NaN produced by arithmetic:</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"Float64"</span><span class="p">)</span>
+<span class="p">(</span><span class="n">s</span> <span class="o">/</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>          <span class="c1"># 2.3: [nan, &lt;NA&gt;] and (s/0).isna() -&gt; [False, True]</span>
+                          <span class="c1"># 3.1: [&lt;NA&gt;, &lt;NA&gt;] and .isna() -&gt; [True, True]</span></code></pre></figure>
+<p><code>pd.options.future.distinguish_nan_and_na = True</code> (experimental) restores a separate <code>NaN</code>. Plain <code>float64</code> columns are unaffected (<code>NaN</code> is their missing value).</p>
+<h2 id="dtypes-and-indexing--values-array-to-numpy"><code>.values</code>, <code>.array</code>, <code>.to_numpy()</code></h2>
+<table>
+<thead>
+<tr>
+<th>Dtype</th>
+<th><code>.values</code> 3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>int/float/bool/<code>datetime64</code> (NumPy)</td>
+<td>ndarray (read-only if shared, <a href="#copy-on-write">copy-on-write.md</a>)</td>
+</tr>
+<tr>
+<td><code>str</code>, <code>category</code>, <code>Int64</code>, <code>[pyarrow]</code></td>
+<td>ExtensionArray (not ndarray)</td>
+</tr>
+<tr>
+<td>tz-aware datetime, period, interval</td>
+<td>ndarray as before, plus <code>Pandas4Warning</code>; in 4.0 the ExtensionArray <strong>[warns]</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Use <code>.to_numpy()</code> when you need NumPy and <code>.array</code> when you want the pandas array; avoid <code>.values</code>.</p>
+<h2 id="dtypes-and-indexing--other-indexing-and-constructor-changes">Other indexing and constructor changes</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>df.iloc[pd.Series([True, False])]</code> (boolean Series)</td>
+<td><code>NotImplementedError</code></td>
+<td>allowed (NumPy bool arrays worked on both)</td>
+</tr>
+<tr>
+<td><code>df[[True, False]]</code>-style mask passed to <code>df.filter(...)</code></td>
+<td>selects labels</td>
+<td>selects labels + <code>UserWarning</code> (3.1); use <code>df.filter(cond=mask)</code></td>
+</tr>
+<tr>
+<td><code>pd.DataFrame([[1, 2], [3]])</code> (ragged rows)</td>
+<td>pads with NaN</td>
+<td>pads + <code>Pandas4Warning</code> <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td>tuple keys in <code>resample(...)[(&quot;a&quot;, &quot;b&quot;)]</code></td>
+<td>selects columns</td>
+<td><code>Pandas4Warning</code>; use a list</td>
+</tr>
+<tr>
+<td>logical ops with lists: <code>s &amp; [True, False]</code></td>
+<td>works</td>
+<td><code>TypeError</code>; wrap in <code>np.array</code> or <code>pd.Series</code></td>
+</tr>
+<tr>
+<td>arithmetic with <code>tuple</code>/<code>range</code> (<code>s + (1, 2)</code>)</td>
+<td>element-wise</td>
+<td>element-wise + <code>Pandas4Warning</code> (3.1); use a list or array</td>
+</tr>
+<tr>
+<td><code>df.sum(axis=1)</code> with bool + numeric columns</td>
+<td>object path</td>
+<td>NumPy dtype (3.1): may overflow ints</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="groupby-and-reshaping">
+<h1 id="groupby-and-reshaping--groupby-aggregation-and-reshaping">groupby, aggregation and reshaping</h1>
+<p>Read when: code uses <code>groupby</code>/<code>resample</code>/<code>pivot_table</code>/<code>agg</code>/<code>transform</code>/<code>apply</code>, <code>value_counts</code>, <code>concat</code>, <code>stack</code>, reductions with <code>axis=None</code>, or <code>pct_change</code>.</p>
+<h2 id="groupby-and-reshaping--numpy-and-builtin-functions-are-no-longer-swapped-for-pandas-methods-silent">NumPy and builtin functions are no longer swapped for pandas methods <strong>[silent]</strong></h2>
+<p>2.x replaced <code>np.sum</code>, <code>np.mean</code>, <code>np.std</code>, <code>np.var</code>, <code>max</code>, <code>min</code>, ... passed to <code>agg</code>/<code>transform</code>/<code>apply</code> with the pandas method. 3.x calls the function you pass. Most give the same number, but <strong><code>np.std</code> and <code>np.var</code> use <code>ddof=0</code></strong> while pandas uses <code>ddof=1</code>:</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"k"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"a"</span><span class="p">,</span> <span class="s2">"a"</span><span class="p">,</span> <span class="s2">"a"</span><span class="p">],</span> <span class="s2">"v"</span><span class="p">:</span> <span class="p">[</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">,</span> <span class="mf">3.0</span><span class="p">]})</span>
+<span class="n">df</span><span class="o">.</span><span class="n">groupby</span><span class="p">(</span><span class="s2">"k"</span><span class="p">)</span><span class="o">.</span><span class="n">v</span><span class="o">.</span><span class="n">agg</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">std</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>      <span class="c1"># 2.3: [1.0]   3.1: [0.816...]</span>
+<span class="n">df</span><span class="o">.</span><span class="n">groupby</span><span class="p">(</span><span class="s2">"k"</span><span class="p">)</span><span class="o">.</span><span class="n">v</span><span class="o">.</span><span class="n">transform</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">std</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
+<span class="n">df</span><span class="p">[[</span><span class="s2">"v"</span><span class="p">]]</span><span class="o">.</span><span class="n">agg</span><span class="p">([</span><span class="s2">"std"</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">std</span><span class="p">])</span><span class="o">.</span><span class="n">v</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>    <span class="c1"># 3.1: [1.0, 0.816...]</span>
+<span class="n">df</span><span class="o">.</span><span class="n">set_index</span><span class="p">(</span><span class="n">pd</span><span class="o">.</span><span class="n">date_range</span><span class="p">(</span><span class="s2">"2024"</span><span class="p">,</span> <span class="n">periods</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">freq</span><span class="o">=</span><span class="s2">"h"</span><span class="p">))</span><span class="o">.</span><span class="n">v</span><span class="o">.</span><span class="n">resample</span><span class="p">(</span><span class="s2">"D"</span><span class="p">)</span><span class="o">.</span><span class="n">agg</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">std</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>  <span class="c1"># same change</span>
+
+<span class="n">df</span><span class="o">.</span><span class="n">groupby</span><span class="p">(</span><span class="s2">"k"</span><span class="p">)</span><span class="o">.</span><span class="n">v</span><span class="o">.</span><span class="n">agg</span><span class="p">(</span><span class="s2">"std"</span><span class="p">)</span>                <span class="c1"># fix: string name, same on every version</span></code></pre></figure>
+<p>Also slower: a Python-level NumPy call per group instead of the vectorised groupby kernel. Use strings: <code>&quot;sum&quot;</code>, <code>&quot;mean&quot;</code>, <code>&quot;median&quot;</code>, <code>&quot;std&quot;</code>, <code>&quot;var&quot;</code>, <code>&quot;min&quot;</code>, <code>&quot;max&quot;</code>, <code>&quot;count&quot;</code>, <code>&quot;nunique&quot;</code>, <code>&quot;first&quot;</code>, <code>&quot;last&quot;</code>. <code>rolling(...).apply(np.std)</code> always called NumPy (unchanged).</p>
+<h2 id="groupby-and-reshaping--observed-true-is-the-default-for-categorical-groupers-silent"><code>observed=True</code> is the default for categorical groupers <strong>[silent]</strong></h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"k"</span><span class="p">:</span> <span class="n">pd</span><span class="o">.</span><span class="n">Categorical</span><span class="p">([</span><span class="s2">"a"</span><span class="p">,</span> <span class="s2">"a"</span><span class="p">],</span> <span class="n">categories</span><span class="o">=</span><span class="p">[</span><span class="s2">"a"</span><span class="p">,</span> <span class="s2">"b"</span><span class="p">]),</span> <span class="s2">"v"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">]})</span>
+<span class="n">df</span><span class="o">.</span><span class="n">groupby</span><span class="p">(</span><span class="s2">"k"</span><span class="p">)</span><span class="o">.</span><span class="n">v</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()</span>          <span class="c1"># 2.3: {'a': 3, 'b': 0} (+FutureWarning)   3.1: {'a': 3}</span>
+<span class="n">df</span><span class="o">.</span><span class="n">pivot_table</span><span class="p">(</span><span class="n">index</span><span class="o">=</span><span class="s2">"k"</span><span class="p">,</span> <span class="n">values</span><span class="o">=</span><span class="s2">"v"</span><span class="p">,</span> <span class="n">aggfunc</span><span class="o">=</span><span class="s2">"sum"</span><span class="p">)</span>   <span class="c1"># 'b' row dropped too</span>
+<span class="n">df</span><span class="o">.</span><span class="n">groupby</span><span class="p">(</span><span class="s2">"k"</span><span class="p">,</span> <span class="n">observed</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span><span class="o">.</span><span class="n">v</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>     <span class="c1"># old result</span></code></pre></figure>
+<p>Reports that must list every category (zero rows) need <code>observed=False</code>. With <code>observed=False</code> 3.x also fixed values for unobserved groups: <code>prod</code> -&gt; 1, <code>all</code> -&gt; <code>True</code>, <code>any</code> -&gt; <code>False</code> (were NA), multi-key <code>apply</code> passes empty groups (0 instead of NaN), and <code>.groups</code> includes unobserved groups.</p>
+<h2 id="groupby-and-reshaping--groupby-apply-excludes-the-grouping-columns-silent"><code>groupby(...).apply</code> excludes the grouping columns <strong>[silent]</strong></h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"k"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"a"</span><span class="p">,</span> <span class="s2">"b"</span><span class="p">],</span> <span class="s2">"v"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">]})</span>
+<span class="n">df</span><span class="o">.</span><span class="n">groupby</span><span class="p">(</span><span class="s2">"k"</span><span class="p">)</span><span class="o">.</span><span class="n">apply</span><span class="p">(</span><span class="k">lambda</span> <span class="n">g</span><span class="p">:</span> <span class="n">g</span><span class="o">.</span><span class="n">columns</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>   <span class="c1"># 2.3: ['k', 'v'] (+warning)   3.1: ['v']</span></code></pre></figure>
+<p>Functions that read <code>g[&quot;k&quot;]</code> inside <code>apply</code> now get <code>KeyError</code>. Use <code>g.name</code> for the key value, or select the columns explicitly: <code>df.groupby(&quot;k&quot;)[[&quot;k&quot;, &quot;v&quot;]].apply(f)</code> passes <code>k</code> again. Grouping by <code>df[&quot;k&quot;]</code> instead of <code>&quot;k&quot;</code> does not help, and <code>include_groups=True</code> raises <code>ValueError</code>. Prefer <code>agg</code>/<code>transform</code> over <code>apply</code>.</p>
+<h2 id="groupby-and-reshaping--other-groupby-changes">Other groupby changes</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>groupby(...).idxmax()</code> / <code>idxmin()</code> with an all-NaN group</td>
+<td>NaN</td>
+<td><code>ValueError</code> <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>s.idxmax(skipna=False)</code> / <code>argmax</code> with NaN</td>
+<td>NaN + warning</td>
+<td><code>ValueError</code> <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>df.groupby(pd.Series(..., name=&quot;key&quot;), as_index=False).sum()</code> (grouper not a column)</td>
+<td>key dropped</td>
+<td><code>key</code> column included <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>groupby([&quot;k&quot;]).groups</code> keys</td>
+<td>scalars</td>
+<td>scalars + <code>Pandas4Warning</code> (tuples in 4.0) <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td><code>for key, g in df.groupby([&quot;k&quot;])</code></td>
+<td><code>('a',)</code> tuples</td>
+<td><code>('a',)</code> (unchanged since 2.0)</td>
+</tr>
+<tr>
+<td><code>SeriesGroupBy.agg({&quot;name&quot;: func})</code></td>
+<td>renamed output</td>
+<td><code>SpecificationError</code> (use named aggregation) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>groupby(..., axis=1)</code>, <code>.grouper</code>, <code>.fillna</code>, <code>.dtypes</code></td>
+<td>warnings</td>
+<td>removed</td>
+</tr>
+<tr>
+<td><code>DataFrameGroupBy.sum/mean</code> on float with sorted keys</td>
+<td>Kahan sum</td>
+<td>last digits may differ (3.1, faster algorithm)</td>
+</tr>
+<tr>
+<td><code>agg(func)</code> where <code>func</code> returns a 1-element Series</td>
+<td>unpacked to scalar</td>
+<td>unpacked + <code>Pandas4Warning</code> (3.1) <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td><code>groupby(...).sum/mean/min/max/std/var/...</code></td>
+<td>no <code>skipna</code></td>
+<td>accept <code>skipna=</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="groupby-and-reshaping--value-counts-sort-false-keeps-input-order-silent"><code>value_counts(sort=False)</code> keeps input order <strong>[silent]</strong></h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"a"</span><span class="p">:</span> <span class="p">[</span><span class="mi">2</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">],</span> <span class="s2">"b"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">]})</span>
+<span class="n">df</span><span class="o">.</span><span class="n">value_counts</span><span class="p">(</span><span class="n">sort</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span><span class="o">.</span><span class="n">index</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>   <span class="c1"># 2.3: [(1, 3), (2, 1)]  (sorted by label)   3.1: [(2, 1), (1, 3)]</span></code></pre></figure>
+<p><code>Series.value_counts(sort=False)</code> already kept input order. With <code>groupby(...).value_counts(sort=False)</code>, non-grouping columns keep input order within each group. Add <code>.sort_index()</code> if you need label order.</p>
+<h2 id="groupby-and-reshaping--concat"><code>concat</code></h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pd.concat([df1, df2], axis=1, sort=False)</code>, all <code>DatetimeIndex</code></td>
+<td><strong>sorted</strong> anyway</td>
+<td>not sorted (respects <code>sort=False</code>) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td>same, no <code>sort=</code> argument</td>
+<td>sorted</td>
+<td>sorted + <code>Pandas4Warning</code> (will stop sorting) <strong>[warns]</strong>: pass <code>sort=True</code></td>
+</tr>
+<tr>
+<td><code>pd.concat([...], keys=k)</code> with <code>len(keys) != len(objs)</code></td>
+<td>truncates</td>
+<td><code>ValueError</code></td>
+</tr>
+<tr>
+<td><code>ignore_index=True</code> with <code>keys=</code></td>
+<td>keys ignored</td>
+<td><code>ValueError</code></td>
+</tr>
+<tr>
+<td>empty or all-NA frames in the list</td>
+<td>ignored when picking the result dtype</td>
+<td>count (result may become <code>object</code>/<code>float</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>New in 3.1: <code>pd.concat(..., union_categories=True)</code> keeps <code>category</code> dtype when categories differ.</p>
+<h2 id="groupby-and-reshaping--reshaping-and-reductions">Reshaping and reductions</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>df.stack()</code></td>
+<td>drops NaN rows (<code>dropna=True</code>)</td>
+<td>keeps them (<code>future_stack=True</code> is the only behaviour; <code>dropna</code>/<code>sort</code> args not allowed) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>np.sum(df)</code>, <code>df.sum(axis=None)</code> (also <code>prod</code>, <code>std</code>, <code>var</code>, <code>sem</code>)</td>
+<td>per-column Series</td>
+<td><strong>scalar</strong> over both axes <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s.pct_change()</code> with NaN gaps</td>
+<td>forward-fills first (+warning)</td>
+<td>no fill: NaN around gaps <strong>[silent]</strong>; to keep old: <code>s.ffill().pct_change()</code></td>
+</tr>
+<tr>
+<td><code>s.agg(lambda x: x * 2)</code></td>
+<td>elementwise via <code>apply</code> (+warning)</td>
+<td>still elementwise (Series.agg falls back)</td>
+</tr>
+<tr>
+<td><code>df.applymap(f)</code></td>
+<td>warning</td>
+<td><code>AttributeError</code>: use <code>df.map(f)</code></td>
+</tr>
+<tr>
+<td><code>Series.replace(1)</code> without <code>value</code></td>
+<td>pad-fill (+warning)</td>
+<td><code>ValueError</code></td>
+</tr>
+<tr>
+<td><code>df.interpolate(method=&quot;pad&quot;)</code>, interpolate on <code>object</code></td>
+<td>warning</td>
+<td><code>ValueError</code>/<code>TypeError</code>: use <code>ffill()</code></td>
+</tr>
+<tr>
+<td><code>rolling(...).quantile(quantile=0.5)</code></td>
+<td>warning</td>
+<td><code>TypeError</code>: <code>q=0.5</code></td>
+</tr>
+<tr>
+<td><code>df.join(..., lsuffix=, rsuffix=)</code></td>
+<td>ok</td>
+<td><code>Pandas4Warning</code> (3.1): <code>suffixes=(&quot;_l&quot;, &quot;_r&quot;)</code> <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td><code>merge(..., how=&quot;left_anti&quot;)</code> / <code>&quot;right_anti&quot;</code></td>
+<td><code>ValueError</code></td>
+<td>new anti-joins</td>
+</tr>
+<tr>
+<td><code>Index.join</code>/<code>merge(how=&quot;left&quot;)</code> on keys of different dtypes</td>
+<td>common dtype (often <code>object</code>)</td>
+<td>keeps the left index dtype (3.1)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="groupby-and-reshaping--new-conveniences-3-0-3-1">New conveniences (3.0/3.1)</h2>
+<ul>
+<li><code>pd.col(&quot;a&quot;)</code> expressions instead of lambdas: <code>df.assign(c=pd.col(&quot;a&quot;) + pd.col(&quot;b&quot;))</code>, <code>df.loc[pd.col(&quot;a&quot;) &gt; 1]</code>.</li>
+<li><code>df.select(&quot;a&quot;, &quot;b&quot;, c=pd.col(&quot;a&quot;) * 2)</code> (3.1): select and compute columns.</li>
+<li><code>df.filter(cond=mask)</code> / <code>df.filter(pd.col(&quot;a&quot;) &gt; 1)</code> (3.1): boolean filtering in chains.</li>
+<li><code>groupby(...).transform</code> accepts lists/dicts and <code>pd.NamedFunc</code> (3.1).</li>
+</ul>
+</section>
+<section id="io">
+<h1 id="io--i-o-readers-and-writers">I/O: readers and writers</h1>
+<p>Read when: code reads or writes CSV, Parquet, JSON, SQL, Excel, HTML, or compares written files between versions.</p>
+<h2 id="io--what-every-reader-now-returns">What every reader now returns</h2>
+<ul>
+<li>Text columns: <code>str</code> (was <code>object</code>); missing text is <code>NaN</code> (was <code>None</code> from <code>read_sql</code>, <code>read_json</code>, <code>read_parquet</code>). See <a href="#strings">strings.md</a>.</li>
+<li>Parsed datetimes: <code>datetime64[us]</code> (was <code>ns</code>); Parquet keeps the unit stored in the file. See <a href="#datetimes">datetimes.md</a>.</li>
+<li>Numbers and bools: unchanged (<code>int64</code>, <code>float64</code>, <code>bool</code>; a bool column with blanks is still <code>object</code>).</li>
+<li><code>dtype_backend=&quot;pyarrow&quot;</code> or <code>&quot;numpy_nullable&quot;</code> work as in 2.x (<a href="#pyarrow-backend">pyarrow-backend.md</a>).</li>
+</ul>
+<h2 id="io--read-csv"><code>read_csv</code></h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>read_csv(f, dtype=&quot;category&quot;)</code> on numeric-looking codes (<code>01234</code>)</td>
+<td>string categories <code>'01234'</code></td>
+<td><strong>integer</strong> categories <code>1234</code> (leading zeros lost) (3.1) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>read_csv(f, delim_whitespace=True)</code></td>
+<td>warning</td>
+<td><code>TypeError</code>: use <code>sep=r&quot;\s+&quot;</code> <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>parse_dates=[[&quot;d&quot;, &quot;t&quot;]]</code> / <code>{&quot;dt&quot;: [&quot;d&quot;, &quot;t&quot;]}</code> (combine columns)</td>
+<td>warning</td>
+<td><code>TypeError</code>: read, then <code>pd.to_datetime(df[&quot;d&quot;] + &quot; &quot; + df[&quot;t&quot;])</code> <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>date_parser=</code>, <code>infer_datetime_format=</code>, <code>keep_date_col=</code>, <code>verbose=</code></td>
+<td>warning</td>
+<td><code>TypeError</code>: use <code>date_format=</code> <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>read_table(...)</code> <code>parse_dates</code> default</td>
+<td><code>False</code></td>
+<td><code>None</code> (same as <code>read_csv</code>)</td>
+</tr>
+<tr>
+<td><code>delimiter=None</code> together with <code>sep</code></td>
+<td>ignored</td>
+<td><code>ValueError</code> (3.1)</td>
+</tr>
+<tr>
+<td><code>float_precision=</code></td>
+<td>ok</td>
+<td>deprecated (3.1), all modes now the same, more precise parser</td>
+</tr>
+<tr>
+<td>speed</td>
+<td>-</td>
+<td>2-3x faster single-threaded; files &gt;= 5 MB parsed in parallel (3.1)</td>
+</tr>
+</tbody>
+</table>
+<p>Keep identifiers as text: <code>dtype={&quot;zip&quot;: &quot;str&quot;}</code>, then <code>.astype(&quot;category&quot;)</code> if needed. The parallel reader (3.1) uses up to <code>min(CPUs, 6)</code> threads; set <code>pd.set_option(&quot;mode.max_threads&quot;, 1)</code> inside web workers or other already-parallel code.</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">io</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">csv</span> <span class="o">=</span> <span class="s2">"zip,city</span><span class="se">\n</span><span class="s2">01234,A</span><span class="se">\n</span><span class="s2">02345,B</span><span class="se">\n</span><span class="s2">"</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">io</span><span class="o">.</span><span class="n">StringIO</span><span class="p">(</span><span class="n">csv</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"category"</span><span class="p">)</span><span class="o">.</span><span class="n">zip</span><span class="o">.</span><span class="n">cat</span><span class="o">.</span><span class="n">categories</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>   <span class="c1"># 3.1: [1234, 2345]</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">io</span><span class="o">.</span><span class="n">StringIO</span><span class="p">(</span><span class="n">csv</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="p">{</span><span class="s2">"zip"</span><span class="p">:</span> <span class="s2">"str"</span><span class="p">})</span><span class="o">.</span><span class="n">zip</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>              <span class="c1"># ['01234', '02345'] on both</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">io</span><span class="o">.</span><span class="n">StringIO</span><span class="p">(</span><span class="s2">"a b</span><span class="se">\n</span><span class="s2">1 2</span><span class="se">\n</span><span class="s2">"</span><span class="p">),</span> <span class="n">sep</span><span class="o">=</span><span class="sa">r</span><span class="s2">"\s+"</span><span class="p">)</span><span class="o">.</span><span class="n">shape</span>                       <span class="c1"># (1, 2), was delim_whitespace=True</span></code></pre></figure>
+<h2 id="io--literal-data-must-be-wrapped-raises">Literal data must be wrapped <strong>[raises]</strong></h2>
+<p><code>read_json</code>, <code>read_html</code>, <code>read_xml</code> and <code>read_excel</code> no longer accept the data itself as a string/bytes. <code>pd.read_json('[{&quot;a&quot;:1}]')</code> now looks for a <strong>file</strong> with that name (<code>FileNotFoundError</code>). Wrap it: <code>pd.read_json(io.StringIO(text))</code>, <code>pd.read_excel(io.BytesIO(content))</code>.</p>
+<h2 id="io--writers">Writers</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>df.to_csv(path, &quot;;&quot;)</code>, <code>df.to_excel(path, &quot;Sheet&quot;)</code> (positional args after path)</td>
+<td>warning</td>
+<td><code>TypeError</code> (keyword only: <code>sep=&quot;;&quot;</code>, <code>sheet_name=</code>) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>to_json()</code> with datetimes, default <code>date_format</code></td>
+<td>epoch ms</td>
+<td>epoch ms + <code>Pandas4Warning</code> (default becomes <code>&quot;iso&quot;</code> in 4.0); pass <code>date_format=</code> explicitly <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td><code>to_json()</code> with <code>Decimal</code></td>
+<td>float</td>
+<td>string</td>
+</tr>
+<tr>
+<td><code>to_excel()</code> header styling</td>
+<td>bold, borders</td>
+<td>plain (use <code>df.style.to_excel</code> for styling) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>to_csv(float_format=&quot;{:.2f}&quot;)</code></td>
+<td>writes the literal text <code>{:.2f}</code> in every cell</td>
+<td>formats the numbers (<code>1.23</code>); <code>&quot;%.2f&quot;</code> works on both</td>
+</tr>
+<tr>
+<td><code>to_parquet()</code> datetime columns</td>
+<td>stored as <code>ns</code></td>
+<td>stored as <code>us</code></td>
+</tr>
+<tr>
+<td><code>to_hdf(format=&quot;table&quot;)</code></td>
+<td>-</td>
+<td>files can't be read by pandas &lt;= 3.0 (3.1)</td>
+</tr>
+<tr>
+<td><code>to_sql(if_exists=&quot;delete_rows&quot;)</code></td>
+<td>-</td>
+<td>new: delete then insert</td>
+</tr>
+<tr>
+<td><code>json.dumps(df.to_dict(...))</code> with text NaN</td>
+<td><code>null</code></td>
+<td><code>NaN</code> (invalid JSON) <strong>[silent]</strong> (<a href="#strings">strings.md</a>)</td>
+</tr>
+</tbody>
+</table>
+<p>CSV output of the same data is unchanged (missing text and numbers are empty fields). SQL writes of missing text are still <code>NULL</code>.</p>
+<h2 id="io--parquet-arrow">Parquet / Arrow</h2>
+<ul>
+<li><code>read_parquet</code> text columns are <code>str</code> (PyArrow-backed). With <code>dtype_backend=&quot;pyarrow&quot;</code> they are <code>large_string[pyarrow]</code> in 3.x (were <code>string[pyarrow]</code>) (<a href="#pyarrow-backend">pyarrow-backend.md</a>).</li>
+<li><code>engine=&quot;fastparquet&quot;</code> and <code>engine=&quot;auto&quot;</code> are deprecated (3.1); use the default PyArrow engine.</li>
+<li><code>use_nullable_dtypes=</code> removed: use <code>dtype_backend=</code>.</li>
+<li>New: <code>to_pandas_kwargs=</code> forwarded to <code>pyarrow.Table.to_pandas</code>; <code>pd.DataFrame.from_arrow(obj)</code> and <code>df.__arrow_c_stream__</code> (Arrow PyCapsule) for zero-copy exchange with Polars, DuckDB etc.</li>
+</ul>
+<h2 id="io--other-readers">Other readers</h2>
+<ul>
+<li><code>read_excel</code>: <code>xlrd</code> and <code>pyxlsb</code> engines deprecated (use <code>engine=&quot;calamine&quot;</code>); with <code>python-calamine</code> installed, not passing <code>engine</code> for <code>.xlsx</code> warns (default will move to calamine). <code>ExcelFile.parse</code> deprecated.</li>
+<li><code>read_sql</code>: errors are now <code>pandas.errors.DatabaseError</code>; <code>read_sql(..., parse_dates={&quot;col&quot;: &quot;%Y...&quot;})</code> on numeric columns deprecated.</li>
+<li><code>read_json(convert_dates=, keep_default_dates=)</code> deprecated (3.1).</li>
+<li><code>read_gbq</code>/<code>to_gbq</code> removed: use <code>pandas_gbq</code>. <code>pandas.io.sql.execute</code> removed.</li>
+<li>New: <code>read_iceberg</code> / <code>to_iceberg</code>.</li>
+<li>Pickles from pandas &lt; 1.0 and Python 2 pickles/HDF files are no longer supported.</li>
+</ul>
+</section>
+<section id="pyarrow-backend">
+<h1 id="pyarrow-backend--moving-to-pyarrow-backed-dtypes">Moving to PyArrow-backed dtypes</h1>
+<p>Read when: switching data to PyArrow dtypes (<code>dtype_backend=&quot;pyarrow&quot;</code>, <code>ArrowDtype</code>, <code>&quot;int64[pyarrow]&quot;</code>), or debugging code that behaves differently on PyArrow columns.</p>
+<h2 id="pyarrow-backend--what-pyarrow-backend-means-in-3-1">What &quot;PyArrow backend&quot; means in 3.1</h2>
+<p>Three different things, often confused:</p>
+<table>
+<thead>
+<tr>
+<th>What</th>
+<th>How you get it</th>
+<th>Missing value</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Default <code>str</code> dtype</td>
+<td>automatic for text in 3.x</td>
+<td><code>NaN</code></td>
+<td>PyArrow storage when <code>pyarrow</code> is installed; otherwise Python objects. All other columns stay NumPy</td>
+</tr>
+<tr>
+<td><code>ArrowDtype</code> columns: <code>int64[pyarrow]</code>, <code>double[pyarrow]</code>, <code>bool[pyarrow]</code>, <code>string[pyarrow]</code>/<code>large_string[pyarrow]</code>, <code>timestamp[us][pyarrow]</code>, <code>date32[day][pyarrow]</code>, <code>decimal128(p, s)[pyarrow]</code>, <code>list&lt;...&gt;[pyarrow]</code>, ...</td>
+<td><code>dtype_backend=&quot;pyarrow&quot;</code>, <code>convert_dtypes(dtype_backend=&quot;pyarrow&quot;)</code>, <code>astype(&quot;int64[pyarrow]&quot;)</code>, <code>pd.ArrowDtype(pa.int64())</code></td>
+<td><code>pd.NA</code></td>
+<td>opt-in; what this page is about</td>
+</tr>
+<tr>
+<td><code>&quot;string&quot;</code> / <code>pd.StringDtype(&quot;pyarrow&quot;)</code></td>
+<td><code>dtype=&quot;string&quot;</code>, <code>convert_dtypes()</code></td>
+<td><code>pd.NA</code></td>
+<td>opt-in nullable string; results are NumPy-nullable (<code>boolean</code>, <code>Int64</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>There is <strong>no global option</strong> to make every column PyArrow-backed (<code>pd.options</code> only has <code>mode.string_storage</code> for the <code>&quot;string&quot;</code> dtype). You opt in per reader call or per conversion. <code>pyarrow</code> must be installed (&gt;= 16): <code>pip install &quot;pandas[pyarrow]&quot;</code>.</p>
+<p>The three string dtypes are different dtypes: <code>str</code> != <code>&quot;string&quot;</code> != <code>ArrowDtype(pa.string())</code>, <code>.equals()</code> between them is <code>False</code>, and their <code>.str</code> methods return different result dtypes:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th><code>str</code></th>
+<th><code>&quot;string&quot;</code></th>
+<th><code>string[pyarrow]</code> (<code>ArrowDtype</code>)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>missing value</td>
+<td><code>nan</code></td>
+<td><code>&lt;NA&gt;</code></td>
+<td><code>&lt;NA&gt;</code></td>
+</tr>
+<tr>
+<td><code>.str.contains()</code></td>
+<td><code>bool</code> (missing -&gt; False)</td>
+<td><code>boolean</code></td>
+<td><code>bool[pyarrow]</code></td>
+</tr>
+<tr>
+<td><code>.str.len()</code></td>
+<td><code>float64</code></td>
+<td><code>Int64</code></td>
+<td><code>int32[pyarrow]</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="pyarrow-backend--rules">Rules</h2>
+<ul>
+<li>Opt in at the boundary: <code>pd.read_parquet(p, dtype_backend=&quot;pyarrow&quot;)</code>, <code>pd.read_csv(f, engine=&quot;pyarrow&quot;, dtype_backend=&quot;pyarrow&quot;)</code>, <code>read_json</code>/<code>read_sql</code>/<code>read_excel</code>/<code>to_numeric(..., dtype_backend=&quot;pyarrow&quot;)</code>, or <code>df.convert_dtypes(dtype_backend=&quot;pyarrow&quot;)</code> once after loading.</li>
+<li><strong>Keep datetime columns you index, resample or slice by date as NumPy <code>datetime64</code></strong> (see &quot;Datetimes&quot; below). Use PyArrow for ints/floats/bools with missing values, strings, decimals, lists, structs, dictionaries.</li>
+<li>Missing values are <code>pd.NA</code>: never branch on a value that may be <code>NA</code> (<code>if x &gt; 0:</code> raises); fill or test with <code>pd.isna(x)</code> first.</li>
+<li>Combine masks knowing <code>NA</code> is &quot;unknown&quot;: <code>df[mask]</code> and <code>df[~mask]</code> <strong>both</strong> drop rows where the mask is <code>NA</code>. Decide explicitly: <code>mask.fillna(False)</code> / <code>mask.fillna(True)</code>.</li>
+<li>Keep both sides of a merge/join/concat on the same backend and the same string type; check <code>df.dtypes</code> after merges.</li>
+<li>Hand NumPy-only libraries (scikit-learn, SciPy, matplotlib, numba) explicit arrays: <code>df[cols].to_numpy(dtype=&quot;float64&quot;, na_value=np.nan)</code>.</li>
+<li>After <code>astype</code>/<code>fillna</code>/<code>__setitem__</code> of floats into an <code>int64[pyarrow]</code> column, check the values: non-integral floats are <strong>truncated silently</strong> (bug, see below).</li>
+<li>Verify with <code>df.dtypes</code> after every step of a pipeline the first time; several operations quietly return NumPy dtypes.</li>
+</ul>
+<h2 id="pyarrow-backend--turning-it-on">Turning it on</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">io</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pyarrow</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pa</span>
+
+<span class="n">csv</span> <span class="o">=</span> <span class="s2">"i,f,s,b,d</span><span class="se">\n</span><span class="s2">1,1.5,x,True,2024-01-01</span><span class="se">\n</span><span class="s2">,,,,</span><span class="se">\n</span><span class="s2">3,2.5,z,False,2024-01-03</span><span class="se">\n</span><span class="s2">"</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">io</span><span class="o">.</span><span class="n">StringIO</span><span class="p">(</span><span class="n">csv</span><span class="p">),</span> <span class="n">dtype_backend</span><span class="o">=</span><span class="s2">"pyarrow"</span><span class="p">)</span>
+<span class="c1"># i int64[pyarrow], f double[pyarrow], s string[pyarrow], b bool[pyarrow], d string[pyarrow]</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">io</span><span class="o">.</span><span class="n">StringIO</span><span class="p">(</span><span class="n">csv</span><span class="p">),</span> <span class="n">engine</span><span class="o">=</span><span class="s2">"pyarrow"</span><span class="p">,</span> <span class="n">dtype_backend</span><span class="o">=</span><span class="s2">"pyarrow"</span><span class="p">)</span>
+<span class="c1"># same, but d is date32[day][pyarrow] (PyArrow's CSV reader detects dates); faster on big files</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">io</span><span class="o">.</span><span class="n">StringIO</span><span class="p">(</span><span class="n">csv</span><span class="p">),</span> <span class="n">dtype_backend</span><span class="o">=</span><span class="s2">"pyarrow"</span><span class="p">,</span> <span class="n">parse_dates</span><span class="o">=</span><span class="p">[</span><span class="s2">"d"</span><span class="p">])</span>
+<span class="c1"># d is NumPy datetime64[us] (3.x; it stayed text in 2.3)</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"i"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="s2">"s"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"x"</span><span class="p">,</span> <span class="kc">None</span><span class="p">]})</span><span class="o">.</span><span class="n">convert_dtypes</span><span class="p">(</span><span class="n">dtype_backend</span><span class="o">=</span><span class="s2">"pyarrow"</span><span class="p">)</span>
+<span class="c1"># i int64[pyarrow] (the float NaN column becomes int again), s string[pyarrow]</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64[pyarrow]"</span><span class="p">)</span>
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mf">1.5</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">pd</span><span class="o">.</span><span class="n">ArrowDtype</span><span class="p">(</span><span class="n">pa</span><span class="o">.</span><span class="n">decimal128</span><span class="p">(</span><span class="mi">10</span><span class="p">,</span> <span class="mi">2</span><span class="p">)))</span>
+<span class="n">t</span> <span class="o">=</span> <span class="n">pa</span><span class="o">.</span><span class="n">table</span><span class="p">({</span><span class="s2">"s"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"a"</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="s2">"i"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span><span class="p">]})</span>
+<span class="n">t</span><span class="o">.</span><span class="n">to_pandas</span><span class="p">(</span><span class="n">types_mapper</span><span class="o">=</span><span class="n">pd</span><span class="o">.</span><span class="n">ArrowDtype</span><span class="p">)</span>   <span class="c1"># all ArrowDtype; pd.DataFrame.from_arrow(t) gives default (NumPy/str) dtypes</span></code></pre></figure>
+<p><code>engine=&quot;pyarrow&quot;</code> does not support every <code>read_csv</code> option (<code>nrows</code>, <code>skipfooter</code>, ... raise <code>ValueError: The 'nrows' option is not supported with the 'pyarrow' engine</code>). <code>engine=&quot;pyarrow&quot;</code> <strong>without</strong> <code>dtype_backend</code> returns NumPy/<code>str</code> dtypes. <code>read_parquet(dtype_backend=&quot;pyarrow&quot;)</code> gives <code>large_string[pyarrow]</code> text columns in 3.x (2.3: <code>string[pyarrow]</code>), which matters for merges (below). <code>dtype=&quot;category&quot;</code> with <code>dtype_backend=&quot;pyarrow&quot;</code> and the C engine still gives NumPy <code>category</code>.</p>
+<h2 id="pyarrow-backend--na-semantics-what-silently-differs-from-numpy-columns"><code>NA</code> semantics: what silently differs from NumPy columns</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"x"</span><span class="p">:</span> <span class="n">pd</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64[pyarrow]"</span><span class="p">)})</span>
+<span class="n">m</span> <span class="o">=</span> <span class="n">df</span><span class="o">.</span><span class="n">x</span> <span class="o">&gt;</span> <span class="mi">1</span>                      <span class="c1"># bool[pyarrow]: [False, &lt;NA&gt;, True]</span>
+<span class="n">df</span><span class="p">[</span><span class="n">m</span><span class="p">]</span><span class="o">.</span><span class="n">x</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>                  <span class="c1"># [3]</span>
+<span class="n">df</span><span class="p">[</span><span class="o">~</span><span class="n">m</span><span class="p">]</span><span class="o">.</span><span class="n">x</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>                 <span class="c1"># [1]          &lt;- the NA row is in neither half</span>
+<span class="n">df</span><span class="p">[</span><span class="o">~</span><span class="n">m</span><span class="o">.</span><span class="n">fillna</span><span class="p">(</span><span class="kc">False</span><span class="p">)]</span><span class="o">.</span><span class="n">x</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>   <span class="c1"># [1, &lt;NA&gt;]    &lt;- explicit</span>
+
+<span class="n">np_df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"x"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span> <span class="mi">3</span><span class="p">]})</span>   <span class="c1"># NumPy float for comparison</span>
+<span class="n">np_df</span><span class="p">[</span><span class="o">~</span><span class="p">(</span><span class="n">np_df</span><span class="o">.</span><span class="n">x</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">)]</span><span class="o">.</span><span class="n">x</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>  <span class="c1"># [1.0, nan]  (NaN &gt; 1 is False, so ~ is True)</span></code></pre></figure>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>NumPy <code>float64</code> with <code>NaN</code></th>
+<th><code>[pyarrow]</code> with <code>NA</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>s &gt; 1</code> at a missing value</td>
+<td><code>False</code></td>
+<td><code>&lt;NA&gt;</code></td>
+</tr>
+<tr>
+<td><code>df[~mask]</code></td>
+<td>includes missing rows</td>
+<td><strong>drops</strong> them <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s == None</code>, <code>s == np.nan</code></td>
+<td>all <code>False</code></td>
+<td>all <code>&lt;NA&gt;</code></td>
+</tr>
+<tr>
+<td><code>if s.iloc[i] &gt; 0:</code> / <code>bool(x)</code> on a missing value</td>
+<td><code>False</code></td>
+<td><code>TypeError: boolean value of NA is ambiguous</code></td>
+</tr>
+<tr>
+<td><code>np.where(s &gt; 1, a, b)</code> with missing</td>
+<td>works</td>
+<td><code>TypeError</code></td>
+</tr>
+<tr>
+<td><code>np.select([s &gt; 2], ...)</code></td>
+<td>works</td>
+<td><code>TypeError: invalid entry 0 in condlist</code></td>
+</tr>
+<tr>
+<td><code>[x &gt; 0 for x in s]</code></td>
+<td>works</td>
+<td><code>TypeError</code> at the missing element</td>
+</tr>
+<tr>
+<td><code>s.sum()</code> / <code>s.mean()</code> all missing</td>
+<td><code>0.0</code> / <code>nan</code></td>
+<td><code>0</code> / <code>&lt;NA&gt;</code></td>
+</tr>
+<tr>
+<td><code>s.all(skipna=False)</code> with missing</td>
+<td><code>True</code></td>
+<td><code>&lt;NA&gt;</code></td>
+</tr>
+<tr>
+<td><code>int</code> column with a missing value</td>
+<td>becomes <code>float64</code></td>
+<td>stays <code>int64[pyarrow]</code></td>
+</tr>
+<tr>
+<td><code>s.isin([np.nan])</code> / <code>s.isin([pd.NA])</code></td>
+<td><code>True</code> for NaN</td>
+<td><code>False</code> / <code>True</code></td>
+</tr>
+<tr>
+<td>element type <code>s.iloc[0]</code>, <code>s.tolist()</code></td>
+<td><code>np.float64</code></td>
+<td>Python <code>int</code> / <code>NA</code></td>
+</tr>
+<tr>
+<td><code>0.0 / 0</code></td>
+<td><code>NaN</code></td>
+<td><code>&lt;NA&gt;</code> (3.0+; was <code>NaN</code> in 2.x)</td>
+</tr>
+<tr>
+<td><code>s.to_numpy()</code> numeric with missing</td>
+<td>float ndarray</td>
+<td><code>float64</code> with <code>nan</code></td>
+</tr>
+<tr>
+<td><code>df.to_numpy()</code> mixed PyArrow columns</td>
+<td><code>float64</code></td>
+<td><code>object</code> (pass <code>dtype=&quot;float64&quot;, na_value=np.nan</code>)</td>
+</tr>
+<tr>
+<td><code>to_dict()</code> / <code>to_json()</code> missing</td>
+<td><code>nan</code> / <code>null</code></td>
+<td><code>None</code> / <code>null</code> (<code>json.dumps</code> gives valid <code>null</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>Safe idioms:</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64[pyarrow]"</span><span class="p">)</span>
+<span class="n">labels</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">((</span><span class="n">s</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">fillna</span><span class="p">(</span><span class="kc">False</span><span class="p">),</span> <span class="s2">"big"</span><span class="p">,</span> <span class="s2">"small"</span><span class="p">)</span>      <span class="c1"># decide what NA means</span>
+<span class="n">labels</span> <span class="o">=</span> <span class="p">(</span><span class="n">s</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">map</span><span class="p">({</span><span class="kc">True</span><span class="p">:</span> <span class="s2">"big"</span><span class="p">,</span> <span class="kc">False</span><span class="p">:</span> <span class="s2">"small"</span><span class="p">})</span>            <span class="c1"># NA stays NA (object result)</span>
+<span class="n">X</span> <span class="o">=</span> <span class="n">s</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">,</span> <span class="n">na_value</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span>               <span class="c1"># for NumPy/sklearn</span>
+<span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">s</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">pd</span><span class="o">.</span><span class="n">isna</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
+        <span class="k">continue</span>
+    <span class="o">...</span></code></pre></figure>
+<h2 id="pyarrow-backend--silent-truncation-into-int64-pyarrow-bug-in-3-1-2-and-2-3-3">Silent truncation into <code>int64[pyarrow]</code> (bug in 3.1.2 and 2.3.3)</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64[pyarrow]"</span><span class="p">)</span>
+<span class="n">s</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="mf">2.7</span>                     <span class="c1"># no error, no warning</span>
+<span class="n">s</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>                     <span class="c1"># [2, 2]   &lt;- 2.7 truncated to 2</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64[pyarrow]"</span><span class="p">)</span><span class="o">.</span><span class="n">fillna</span><span class="p">(</span><span class="mf">2.7</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>   <span class="c1"># [1, 2]</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"Int64"</span><span class="p">)</span>   <span class="c1"># NumPy-nullable raises TypeError for the same s[0] = 2.7</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mf">2.7</span><span class="p">])</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"int64[pyarrow]"</span><span class="p">)</span>   <span class="c1"># raises ArrowInvalid (astype is safe)</span></code></pre></figure>
+<p>Cast the column to <code>double[pyarrow]</code> before writing non-integral values.</p>
+<h2 id="pyarrow-backend--mixing-pyarrow-and-numpy-str-columns">Mixing PyArrow and NumPy/<code>str</code> columns</h2>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>merge <code>int64[pyarrow]</code> key with NumPy <code>int64</code> key</td>
+<td>matches; key <code>int64[pyarrow]</code></td>
+</tr>
+<tr>
+<td>merge <code>string[pyarrow]</code> key with <code>str</code> key, or <code>large_string[pyarrow]</code> with <code>string[pyarrow]</code></td>
+<td>matches, but the key column becomes <strong><code>object</code></strong> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td>merge NumPy <code>datetime64</code> key with <code>timestamp[...][pyarrow]</code> key</td>
+<td><code>ValueError: You are trying to merge on datetime64[us] and timestamp[us][pyarrow]</code></td>
+</tr>
+<tr>
+<td><code>concat</code> of <code>int64[pyarrow]</code> with NumPy <code>int64</code>/<code>float64</code></td>
+<td>PyArrow dtype</td>
+</tr>
+<tr>
+<td><code>concat</code> / <code>+</code> of <code>large_string[pyarrow]</code> and <code>string[pyarrow]</code></td>
+<td><code>+</code> keeps <code>large_string</code>; <code>concat</code> gives <strong><code>object</code></strong></td>
+</tr>
+<tr>
+<td><code>df[&quot;b&quot;] = df[&quot;a&quot;] * 1.5</code></td>
+<td>stays PyArrow</td>
+</tr>
+<tr>
+<td><code>df[&quot;c&quot;] = np.arange(n)</code>, <code>.rolling(...).mean()</code>, <code>.corr()</code>, <code>pd.crosstab</code></td>
+<td>NumPy <code>int64</code>/<code>float64</code></td>
+</tr>
+<tr>
+<td><code>s.map(f)</code> / <code>s.apply(f)</code></td>
+<td>PyArrow (3.1; 2.3 returned NumPy)</td>
+</tr>
+<tr>
+<td><code>groupby(...).sum()</code>, <code>value_counts()</code>, <code>describe()</code>, <code>pivot</code>, <code>shift</code>, <code>cumsum</code>, <code>interpolate</code></td>
+<td>PyArrow</td>
+</tr>
+<tr>
+<td><code>pd.to_datetime(string[pyarrow] col)</code></td>
+<td>NumPy <code>datetime64[us]</code></td>
+</tr>
+<tr>
+<td><code>s.astype(str)</code></td>
+<td><code>str</code> (NaN for missing)</td>
+</tr>
+</tbody>
+</table>
+<p>Normalise string keys before joining: <code>df[&quot;k&quot;] = df[&quot;k&quot;].astype(pd.ArrowDtype(pa.string()))</code> on both sides (or <code>.astype(&quot;str&quot;)</code> on both).</p>
+<h2 id="pyarrow-backend--datetimes">Datetimes</h2>
+<ul>
+<li><code>timestamp[us][pyarrow]</code> columns support <code>.dt</code> accessors, arithmetic (<code>duration[us][pyarrow]</code>), <code>tz_convert</code>, <code>resample</code> and <code>groupby</code>.</li>
+<li>But <code>set_index</code> on such a column gives a plain <code>Index</code>, <strong>not</strong> a <code>DatetimeIndex</code>: <code>df.loc[&quot;2024-01&quot;]</code> (partial-string selection) raises <code>KeyError</code>, and <code>asfreq</code>/<code>between_time</code>/<code>tz_localize</code> on the index don't work. Convert: <code>df.index = pd.DatetimeIndex(df.index)</code>, or keep the column as <code>datetime64[us]</code> (<code>.astype(&quot;datetime64[us]&quot;)</code>).</li>
+<li><code>date32[day][pyarrow]</code> (from <code>engine=&quot;pyarrow&quot;</code> or <code>.dt.date</code>) can't be compared with a <code>Timestamp</code> or a string (<code>TypeError: Invalid comparison between dtype=date32[day][pyarrow] and Timestamp</code>); compare with <code>datetime.date</code> objects or convert with <code>pd.to_datetime</code>.</li>
+<li><code>convert_dtypes(dtype_backend=&quot;pyarrow&quot;)</code> turns <code>datetime64</code> columns into <code>timestamp[...][pyarrow]</code>. Restore the ones you need as NumPy:</li>
+</ul>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">to_arrow_keep_datetimes</span><span class="p">(</span><span class="n">df</span><span class="p">:</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""PyArrow dtypes for everything except datetime64 columns (kept as NumPy for indexing/resampling)."""</span>
+    <span class="n">dt_cols</span> <span class="o">=</span> <span class="p">[</span><span class="n">c</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">df</span><span class="o">.</span><span class="n">columns</span> <span class="k">if</span> <span class="n">pd</span><span class="o">.</span><span class="n">api</span><span class="o">.</span><span class="n">types</span><span class="o">.</span><span class="n">is_datetime64_any_dtype</span><span class="p">(</span><span class="n">df</span><span class="p">[</span><span class="n">c</span><span class="p">]</span><span class="o">.</span><span class="n">dtype</span><span class="p">)]</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="n">df</span><span class="o">.</span><span class="n">convert_dtypes</span><span class="p">(</span><span class="n">dtype_backend</span><span class="o">=</span><span class="s2">"pyarrow"</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">dt_cols</span><span class="p">:</span>
+        <span class="n">out</span><span class="p">[</span><span class="n">c</span><span class="p">]</span> <span class="o">=</span> <span class="n">df</span><span class="p">[</span><span class="n">c</span><span class="p">]</span>
+    <span class="k">return</span> <span class="n">out</span></code></pre></figure>
+<h2 id="pyarrow-backend--type-checks">Type checks</h2>
+<p><code>pd.api.types.is_numeric_dtype</code>, <code>is_integer_dtype</code>, <code>is_bool_dtype</code>, <code>is_string_dtype</code>, <code>is_datetime64_any_dtype</code> all return <code>True</code> for the matching PyArrow types, and <code>select_dtypes(include=&quot;number&quot; / &quot;datetime&quot; / &quot;string&quot;)</code> selects them. Exact comparisons don't: <code>df.i.dtype == &quot;int64&quot;</code> and <code>== np.int64</code> are <code>False</code> for <code>int64[pyarrow]</code>; compare with <code>&quot;int64[pyarrow]&quot;</code> or use <code>dtype.pyarrow_dtype</code> / <code>dtype.numpy_dtype</code>.</p>
+<h2 id="pyarrow-backend--performance-notes">Performance notes</h2>
+<ul>
+<li>Text, group-by on strings, and I/O are faster and smaller with PyArrow; 3.1 runs groupby <code>min</code>/<code>max</code>/<code>sum</code> on PyArrow decimal, date and string columns natively.</li>
+<li>Row-wise Python (<code>apply(axis=1)</code>, loops) is not faster and may be slower (values are converted to Python objects).</li>
+<li>Operations without a PyArrow kernel fall back to NumPy/Python internally and may emit <code>PerformanceWarning</code>; <code>pd.set_option(&quot;mode.performance_warnings&quot;, False)</code> hides them.</li>
+</ul>
+</section>
+<section id="removed-apis">
+<h1 id="removed-apis--removed-and-renamed-apis-loud-failures">Removed and renamed APIs (loud failures)</h1>
+<p>Read when: code fails after the upgrade with <code>AttributeError</code>, <code>TypeError: unexpected keyword argument</code>, <code>ValueError: Invalid frequency</code> or similar. All of these warned on 2.3 (run it with <code>-W error::FutureWarning</code> to find them before upgrading).</p>
+<h2 id="removed-apis--methods-and-attributes">Methods and attributes</h2>
+<table>
+<thead>
+<tr>
+<th>Removed</th>
+<th>Replacement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>df.applymap(f)</code>, <code>Styler.applymap</code></td>
+<td><code>df.map(f)</code>, <code>Styler.map</code></td>
+</tr>
+<tr>
+<td><code>df.first(&quot;3D&quot;)</code>, <code>df.last(&quot;3D&quot;)</code></td>
+<td><code>df.loc[df.index &lt; df.index[0] + pd.Timedelta(&quot;3D&quot;)]</code></td>
+</tr>
+<tr>
+<td><code>df.swapaxes</code>, <code>s.swapaxes</code></td>
+<td><code>df.T</code> / <code>transpose</code></td>
+</tr>
+<tr>
+<td><code>df.bool()</code>, <code>s.bool()</code></td>
+<td><code>bool(s.iloc[0])</code> / <code>s.item()</code></td>
+</tr>
+<tr>
+<td><code>int(s)</code>, <code>float(s)</code> on a 1-element Series</td>
+<td><code>int(s.iloc[0])</code>, <code>s.item()</code></td>
+</tr>
+<tr>
+<td><code>s.ravel()</code></td>
+<td><code>s.to_numpy().ravel()</code></td>
+</tr>
+<tr>
+<td><code>s.view(&quot;int64&quot;)</code></td>
+<td><code>s.astype(&quot;int64&quot;)</code> (mind the datetime unit, <a href="#datetimes">datetimes.md</a>)</td>
+</tr>
+<tr>
+<td><code>pd.value_counts(x)</code></td>
+<td><code>pd.Series(x).value_counts()</code></td>
+</tr>
+<tr>
+<td><code>Index.format()</code></td>
+<td><code>idx.astype(str)</code> / <code>idx.map(fmt)</code></td>
+</tr>
+<tr>
+<td><code>Index.is_numeric()</code>, <code>.is_integer()</code>, <code>.is_boolean()</code>, <code>.is_floating()</code>, <code>.is_object()</code>, <code>.is_categorical()</code>, <code>.is_interval()</code>, <code>.holds_integer()</code></td>
+<td><code>pd.api.types.is_numeric_dtype(idx)</code> etc.</td>
+</tr>
+<tr>
+<td><code>pd.api.types.is_interval</code>, <code>is_period</code></td>
+<td><code>isinstance(x, pd.Interval)</code> / <code>pd.Period</code></td>
+</tr>
+<tr>
+<td><code>Categorical.to_list()</code></td>
+<td><code>.tolist()</code></td>
+</tr>
+<tr>
+<td><code>df._data</code>, <code>s._data</code></td>
+<td><code>df._mgr</code> is private; use public API</td>
+</tr>
+<tr>
+<td><code>DataFrameGroupBy.grouper</code>, <code>.fillna</code>, <code>.dtypes</code>; <code>Resampler.fillna</code></td>
+<td><code>gb.ffill()</code>/<code>bfill()</code>; <code>df.dtypes</code></td>
+</tr>
+<tr>
+<td><code>GroupBy.quantile</code> on bool</td>
+<td>cast to int first</td>
+</tr>
+<tr>
+<td><code>Tick.delta</code>, <code>DateOffset.is_anchored()</code></td>
+<td><code>pd.Timedelta(offset)</code></td>
+</tr>
+<tr>
+<td><code>pd.read_gbq</code>, <code>df.to_gbq</code></td>
+<td><code>pandas_gbq</code></td>
+</tr>
+<tr>
+<td><code>pandas.io.sql.execute</code></td>
+<td>use the DB connection directly</td>
+</tr>
+<tr>
+<td><code>pd.arrays.PandasArray</code></td>
+<td><code>pd.arrays.NumpyExtensionArray</code></td>
+</tr>
+<tr>
+<td><code>DataFrame.from_records(df)</code></td>
+<td>pass the DataFrame directly</td>
+</tr>
+</tbody>
+</table>
+<h2 id="removed-apis--keyword-arguments">Keyword arguments</h2>
+<table>
+<thead>
+<tr>
+<th>Removed</th>
+<th>Replacement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>axis=</code> in <code>groupby</code>, <code>rolling</code>, <code>resample</code>, and all groupby methods</td>
+<td>transpose first, or <code>df.T.groupby(...)</code></td>
+</tr>
+<tr>
+<td><code>fillna(method=&quot;ffill&quot;)</code></td>
+<td><code>ffill()</code> / <code>bfill()</code></td>
+</tr>
+<tr>
+<td><code>replace(..., method=, limit=)</code>; <code>replace(to_replace)</code> without <code>value</code></td>
+<td><code>ffill()</code>; pass <code>value</code></td>
+</tr>
+<tr>
+<td><code>interpolate(method=&quot;pad&quot;/&quot;ffill&quot;/&quot;bfill&quot;)</code>, interpolate on <code>object</code></td>
+<td><code>ffill()</code>/<code>bfill()</code></td>
+</tr>
+<tr>
+<td><code>pct_change(limit=)</code>; <code>pct_change(fill_method=&quot;pad&quot;)</code></td>
+<td><code>s.ffill().pct_change()</code></td>
+</tr>
+<tr>
+<td><code>align(method=, limit=, fill_axis=, broadcast_axis=)</code></td>
+<td>fill after aligning</td>
+</tr>
+<tr>
+<td><code>resample(kind=)</code></td>
+<td><code>.to_period()</code>/<code>.to_timestamp()</code> on the result</td>
+</tr>
+<tr>
+<td><code>stack(dropna=, sort=)</code></td>
+<td><code>stack()</code> (new implementation); <code>dropna()</code> after</td>
+</tr>
+<tr>
+<td><code>groupby(...).apply(..., include_groups=True)</code></td>
+<td>select the columns you need explicitly</td>
+</tr>
+<tr>
+<td><code>Series.apply(convert_dtype=)</code></td>
+<td><code>.astype(...)</code> after</td>
+</tr>
+<tr>
+<td><code>to_datetime/to_timedelta/to_numeric(errors=&quot;ignore&quot;)</code></td>
+<td><code>errors=&quot;coerce&quot;</code> or try/except</td>
+</tr>
+<tr>
+<td><code>read_csv(delim_whitespace=, date_parser=, infer_datetime_format=, keep_date_col=, verbose=)</code>, nested <code>parse_dates</code></td>
+<td><code>sep=r&quot;\s+&quot;</code>, <code>date_format=</code>, combine after reading</td>
+</tr>
+<tr>
+<td><code>read_parquet(use_nullable_dtypes=)</code></td>
+<td><code>dtype_backend=</code></td>
+</tr>
+<tr>
+<td><code>Rolling.quantile(quantile=)</code></td>
+<td><code>q=</code></td>
+</tr>
+<tr>
+<td><code>DatetimeIndex(closed=, normalize=)</code>, <code>TimedeltaIndex(closed=, unit=)</code>, <code>PeriodIndex(ordinal=, year=, month=, ...)</code></td>
+<td><code>date_range(...)</code>, <code>pd.to_timedelta(..., unit=)</code>, <code>PeriodIndex.from_fields/from_ordinals</code></td>
+</tr>
+<tr>
+<td><code>Categorical(fastpath=)</code>, <code>Series(fastpath=)</code></td>
+<td>-</td>
+</tr>
+<tr>
+<td>positional args after the path in <code>to_csv</code>, <code>to_excel</code>, <code>to_json</code>, ...; positional args in <code>Series.to_dict</code>, <code>Index.sort_values</code>, <code>Index.rename</code> (except <code>name</code>)</td>
+<td>keywords</td>
+</tr>
+<tr>
+<td><code>SeriesGroupBy.agg({&quot;new_name&quot;: func})</code></td>
+<td><code>gb.agg(new_name=func)</code></td>
+</tr>
+<tr>
+<td><code>shift(freq=..., fill_value=...)</code> together</td>
+<td>one or the other</td>
+</tr>
+<tr>
+<td><code>concat(keys=...)</code> with wrong length; <code>ignore_index=True</code> with <code>keys</code></td>
+<td>fix the call</td>
+</tr>
+<tr>
+<td>option <code>mode.use_inf_as_na</code></td>
+<td><code>df.replace([np.inf, -np.inf], np.nan)</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="removed-apis--frequency-and-unit-strings">Frequency and unit strings</h2>
+<p><code>M</code>, <code>Q</code>, <code>Y</code>, <code>A</code>, <code>BM</code>, <code>BQ</code>, <code>BY</code>, <code>BA</code>, <code>SM</code>, <code>CBM</code>, <code>AS</code>, <code>BAS</code>, <code>H</code>, <code>BH</code>, <code>CBH</code>, <code>T</code>, <code>S</code>, <code>L</code>, <code>U</code>, <code>N</code> as offsets raise; see the table in <a href="#datetimes">datetimes.md</a>.</p>
+<h2 id="removed-apis--deprecated-in-3-0-3-1-still-working-fix-now-to-avoid-4-0-breakage">Deprecated in 3.0/3.1, still working (fix now to avoid 4.0 breakage)</h2>
+<p><code>inplace=</code> on non-inplace methods; <code>copy=</code> keyword; <code>select_dtypes(include/exclude=object)</code> matching <code>str</code>; <code>fillna</code> with incompatible values; setting a new key with <code>.at</code>; <code>Series.map(arg=...)</code> (use <code>func=</code>); <code>set_index(verify_integrity=)</code>; <code>DataFrame.join(lsuffix=, rsuffix=)</code>; <code>Timestamp.utcnow</code>/<code>utcfromtimestamp</code>; <code>dayofweek</code>/<code>dayofyear</code>/<code>daysinmonth</code>/<code>weekday</code>; <code>infer_freq</code> returning strings; <code>to_json</code> default <code>date_format</code>; <code>ExcelFile.parse</code>; <code>read_excel</code> <code>xlrd</code>/<code>pyxlsb</code> engines; <code>read_parquet(engine=&quot;fastparquet&quot;)</code>; <code>read_csv(float_precision=)</code>; <code>convert_dtypes(infer_objects=, convert_string=, convert_integer=, convert_boolean=, convert_floating=)</code>; <code>DataFrame.from_dict</code> with a list; <code>DataFrame.from_records</code> with a dict; ragged list-of-lists in <code>DataFrame(...)</code>; <code>set_eng_float_format</code>; <code>future.infer_string</code> and <code>mode.copy_on_write</code> options; <code>Period(int)</code> meaning a year; <code>.values</code> on tz-aware/period/interval data; <code>GroupBy.nth[...]</code> with brackets; <code>Index.join</code> with non-Index argument. Run with <code>-W error::pandas.errors.PandasChangeWarning</code> to list them (<a href="#upgrade-workflow">upgrade-workflow.md</a>).</p>
+</section>
+<section id="open-questions">
+<h1 id="open-questions--open-questions-limits-of-this-guide-known-bugs">Open questions, limits of this guide, known bugs</h1>
+<p>Read when: something in your project contradicts this guide, or you need to know what was not verified.</p>
+<h2 id="open-questions--how-this-guide-was-checked">How this guide was checked</h2>
+<ul>
+<li>Every behaviour in a table or code block was run on pandas 2.3.3 and 3.1.2 side by side (Python 3.13, NumPy 2.5.5, PyArrow 26.0.1, python-dateutil 4.0.0), plus 3.1.2 without PyArrow for the <code>str</code> fallback. Rows that cite release notes without a probe are limited to removed keywords and dependency versions.</li>
+<li>Sources: the 3.0.0-3.1.2 release notes and the &quot;Migration guides&quot; (copy-on-write, string dtype) and &quot;PyArrow functionality&quot; pages of the user guide at tag <code>v3.1.2</code> (commit <code>c00460c</code>, 2026-11-30).</li>
+</ul>
+<h2 id="open-questions--not-verified-here">Not verified here</h2>
+<ul>
+<li>Excel (<code>openpyxl</code>, <code>calamine</code>), HTML/XML (<code>lxml</code>), HDF5, SPSS, Stata, Iceberg, SQLAlchemy/ADBC drivers other than <code>sqlite3</code>, cloud filesystems (<code>fsspec</code>, <code>s3fs</code>, <code>gcsfs</code>).</li>
+<li>Plotting (matplotlib) with <code>str</code>, PyArrow or <code>us</code> datetime data.</li>
+<li>Third-party libraries on pandas 3: scikit-learn, statsmodels, seaborn, plotly, pandera, Dask, Modin, xarray, pandas-stubs. Many had to adapt to <code>str</code> and copy-on-write; check each one's changelog and minimum version.</li>
+<li>Performance figures: only memory for short strings was measured; speed claims (CSV 2-3x, parallel reads) are from the release notes.</li>
+<li>Free-threaded Python builds; Windows/ARM-specific behaviour (3.0.1 fixed a Windows-only PyArrow merge bug with NaN keys).</li>
+<li>Python 3.14: <code>ChainedAssignmentError</code> detection relies on reference counts; the release notes mention fixes for newer Pythons. Verified only on 3.13.</li>
+</ul>
+<h2 id="open-questions--known-bugs-and-surprises-found-while-testing-3-1-2">Known bugs and surprises found while testing 3.1.2</h2>
+<ul>
+<li>Assigning or <code>fillna</code>-ing a non-integral float into an <code>int64[pyarrow]</code> column truncates silently (<code>2.7</code> -&gt; <code>2</code>), also on 2.3.3. <code>Int64</code> raises instead; <code>astype</code> raises <code>ArrowInvalid</code>. Not found in the 3.1.2 release notes.</li>
+<li><code>set_index</code> on a <code>timestamp[...][pyarrow]</code> column gives a generic <code>Index</code>; date-string selection (<code>df.loc[&quot;2024-01&quot;]</code>) raises <code>KeyError</code>. Convert to <code>DatetimeIndex</code>.</li>
+<li>Merging <code>str</code>/<code>string[pyarrow]</code>/<code>large_string[pyarrow]</code> keys of different string types works but leaves an <code>object</code> key column; <code>concat</code> of <code>large_string</code> and <code>string</code> columns gives <code>object</code>.</li>
+<li><code>pd.Series(...).str.contains()</code> on the default <code>str</code> dtype returns <code>False</code> (not missing) for missing values, so <code>~</code> selects them.</li>
+<li><code>pd.api.types.is_string_dtype(series)</code> on 2.x returns <code>False</code> for an object column of strings that contains a missing value; pass <code>series.dtype</code>.</li>
+<li>2.3 <code>to_csv(float_format=&quot;{:.2f}&quot;)</code> writes the literal format string into every cell instead of raising.</li>
+<li><code>Timedelta</code> units <code>&quot;H&quot;</code> and <code>&quot;S&quot;</code> still work with a <code>Pandas4Warning</code> in 3.1 although the 3.0 notes list them as removed; <code>&quot;T&quot;</code>, <code>&quot;L&quot;</code>, <code>&quot;U&quot;</code>, <code>&quot;N&quot;</code> raise.</li>
+<li>Regex behaviour with PyArrow string storage changed in 3.0 and was mostly restored in 3.1/3.1.1 (<code>\d</code>, <code>\w</code>, <code>\s</code>, <code>\b</code>, <code>$</code>, <code>\u</code> escapes). Pin &gt;= 3.1.1 if regexes over non-ASCII text matter.</li>
+<li>3.0.x patch releases fixed several copy-on-write leaks for PyArrow-backed columns (<code>ffill</code>/<code>bfill</code> sharing memory, full-slice <code>.loc</code> assignment, <code>RangeIndex</code>, <code>eval</code>). Use &gt;= 3.1.1.</li>
+</ul>
+<h2 id="open-questions--upstream-state">Upstream state</h2>
+<ul>
+<li>The default branch of pandas is ahead of 3.1.2; its docs may describe 3.2 features. This guide covers only released 3.1.2.</li>
+<li>Deprecations marked <code>Pandas4Warning</code> become errors or new behaviour in pandas 4.0 (no date announced as of 2026-12-10).</li>
+</ul>
+</section>
+</main>
+<footer>Generated from the Markdown sources in pandas/.</footer>
+</body>
+</html>

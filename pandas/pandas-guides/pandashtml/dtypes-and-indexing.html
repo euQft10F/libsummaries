@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dtypes and indexing: no upcasting, no silent downcasting, label-based []</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="upgrade-workflow.html">Upgrade steps</a><a href="strings.html">Strings</a><a href="copy-on-write.html">Copy-on-Write</a><a href="datetimes.html">Datetimes</a><a href="dtypes-and-indexing.html" aria-current="page">Dtypes & indexing</a><a href="groupby-and-reshaping.html">Groupby & reshaping</a><a href="io.html">I/O</a><a href="pyarrow-backend.html">PyArrow backend</a><a href="removed-apis.html">Removed APIs</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="dtypes-and-indexing-no-upcasting-no-silent-downcasting-label-based">Dtypes and indexing: no upcasting, no silent downcasting, label-based <code>[]</code></h1>
+<p>Read when: code sets values into existing columns, relies on <code>replace</code>/<code>fillna</code>/<code>ffill</code> producing numbers, uses nullable dtypes (<code>Int64</code>, <code>Float64</code>), or indexes a Series with <code>s[0]</code>/<code>s[a:b]</code>.</p>
+<h2 id="setting-a-value-of-another-dtype-raises-pdep-6-raises">Setting a value of another dtype raises (PDEP-6) <strong>[raises]</strong></h2>
+<p>In 2.x, writing an incompatible value into part of a column silently changed the column's dtype (with a <code>FutureWarning</code> in 2.1+). In 3.x it raises <code>TypeError: Invalid value ... for dtype ...</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>s = pd.Series([1, 2, 3]); s[0] = 1.5</code></td>
+<td>becomes <code>float64</code></td>
+<td><code>TypeError</code></td>
+</tr>
+<tr>
+<td><code>df.loc[0, &quot;a&quot;] = &quot;x&quot;</code> (int column)</td>
+<td>becomes <code>object</code></td>
+<td><code>TypeError</code></td>
+</tr>
+<tr>
+<td><code>df.loc[:, &quot;a&quot;] = [1.5, 2.5]</code> (int column)</td>
+<td>becomes <code>float64</code></td>
+<td><code>TypeError</code></td>
+</tr>
+<tr>
+<td><code>s[1] = 2.5</code> (<code>str</code> column)</td>
+<td>becomes <code>object</code></td>
+<td><code>TypeError</code></td>
+</tr>
+<tr>
+<td><code>s[0] = np.nan</code> (int column)</td>
+<td><code>float64</code></td>
+<td><code>float64</code> (still allowed)</td>
+</tr>
+<tr>
+<td><code>df[&quot;a&quot;] = [1.5, 2.5]</code> (whole-column assignment)</td>
+<td>new dtype</td>
+<td>new dtype (allowed: it replaces the column)</td>
+</tr>
+</tbody>
+</table>
+<p>Fix: cast first (<code>df[&quot;a&quot;] = df[&quot;a&quot;].astype(&quot;float64&quot;)</code>, <code>.astype(object)</code>), or assign the whole column. Exception kept: putting <code>NaN</code> into an int column still upcasts to <code>float64</code>.</p>
+<p>Deprecated in 3.1 <strong>[warns]</strong>: the same silent upcasting when <strong>adding</strong> a new row/label (<code>s.loc[&quot;new&quot;] = &quot;x&quot;</code> on an int Series), <code>reindex(fill_value=...)</code> and <code>shift(fill_value=...)</code>/<code>unstack(fill_value=...)</code> with a value the dtype can't hold, <code>fillna</code> with an incompatible value, and <code>s.at[&quot;missing_key&quot;] = v</code> (use <code>.loc</code>).</p>
+<h2 id="no-more-silent-downcasting-silent">No more silent downcasting <strong>[silent]</strong></h2>
+<p>2.x quietly converted <code>object</code> results back to numbers after <code>replace</code>, <code>fillna</code>, <code>ffill</code>, <code>bfill</code>, <code>where</code>, <code>mask</code>, <code>clip</code>, <code>interpolate</code>. 3.x keeps the dtype the operation produced.</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"ans"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"yes"</span><span class="p">,</span> <span class="s2">"no"</span><span class="p">],</span> <span class="s2">"n"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">]})</span>
+<span class="n">df</span><span class="p">[</span><span class="s2">"ans"</span><span class="p">]</span> <span class="o">=</span> <span class="n">df</span><span class="p">[</span><span class="s2">"ans"</span><span class="p">]</span><span class="o">.</span><span class="n">replace</span><span class="p">({</span><span class="s2">"yes"</span><span class="p">:</span> <span class="mi">1</span><span class="p">,</span> <span class="s2">"no"</span><span class="p">:</span> <span class="mi">0</span><span class="p">})</span>
+<span class="n">df</span><span class="p">[</span><span class="s2">"ans"</span><span class="p">]</span><span class="o">.</span><span class="n">dtype</span>                          <span class="c1"># 2.3: int64    3.1: object</span>
+<span class="n">df</span><span class="o">.</span><span class="n">select_dtypes</span><span class="p">(</span><span class="s2">"number"</span><span class="p">)</span><span class="o">.</span><span class="n">columns</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>    <span class="c1"># 2.3: ['ans', 'n']   3.1: ['n']   &lt;- column silently skipped</span>
+<span class="n">df</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">numeric_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="o">.</span><span class="n">index</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>     <span class="c1"># 2.3: ['ans', 'n']   3.1: ['n']</span>
+
+<span class="n">raw</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="s2">"yes"</span><span class="p">,</span> <span class="s2">"no"</span><span class="p">])</span>
+<span class="n">raw</span><span class="o">.</span><span class="n">replace</span><span class="p">({</span><span class="s2">"yes"</span><span class="p">:</span> <span class="mi">1</span><span class="p">,</span> <span class="s2">"no"</span><span class="p">:</span> <span class="mi">0</span><span class="p">})</span><span class="o">.</span><span class="n">infer_objects</span><span class="p">()</span><span class="o">.</span><span class="n">dtype</span>   <span class="c1"># fix: int64 on both versions</span>
+<span class="n">raw</span><span class="o">.</span><span class="n">map</span><span class="p">({</span><span class="s2">"yes"</span><span class="p">:</span> <span class="mi">1</span><span class="p">,</span> <span class="s2">"no"</span><span class="p">:</span> <span class="mi">0</span><span class="p">})</span><span class="o">.</span><span class="n">dtype</span>                       <span class="c1"># or map: int64 on both versions</span></code></pre></figure>
+<p>Same for <code>pd.Series([1, None], dtype=object).fillna(0)</code> / <code>.ffill()</code>: <code>int64</code> in 2.3, <code>object</code> in 3.1. Add <code>.infer_objects()</code> or <code>.astype(...)</code> after any <code>replace</code>/<code>fillna</code>/<code>ffill</code> that is meant to produce numbers, then check <code>df.dtypes</code>. <code>object</code> numeric columns still sum, but are slow, are skipped by <code>numeric_only=True</code> and <code>select_dtypes(&quot;number&quot;)</code>, and break NumPy/sklearn code.</p>
+<h2 id="series-with-integers-is-always-by-label-raises-silent"><code>Series[...]</code> with integers is always by label <strong>[raises]/[silent]</strong></h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>s = pd.Series([10, 20, 30], index=[&quot;a&quot;, &quot;b&quot;, &quot;c&quot;]); s[0]</code></td>
+<td><code>10</code> (positional fallback + warning)</td>
+<td><code>KeyError: 0</code> <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>s[0]</code> with integer index <code>[2, 1, 0]</code></td>
+<td><code>30</code> (label)</td>
+<td><code>30</code> (label, unchanged)</td>
+</tr>
+<tr>
+<td><code>s[1:2]</code> with float index <code>[1.0, 2.0, 3.0]</code></td>
+<td>label slice -&gt; <code>[10, 20]</code></td>
+<td><strong>positional</strong> slice -&gt; <code>[20]</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s[1:2]</code> with integer or string index</td>
+<td>positional</td>
+<td>positional (unchanged)</td>
+</tr>
+</tbody>
+</table>
+<p>Rule: use <code>s.iloc[0]</code> for positions and <code>s.loc[key]</code> for labels. Never <code>s[int]</code>.</p>
+<p>Also gone: <code>int(s)</code>, <code>float(s)</code> on a 1-element Series (<code>TypeError</code>; use <code>int(s.iloc[0])</code>), <code>s.bool()</code> / <code>df.bool()</code>, <code>s.ravel()</code>, <code>s.view()</code>.</p>
+<h2 id="nan-and-na-in-nullable-and-pyarrow-dtypes-silent"><code>NaN</code> and <code>NA</code> in nullable and PyArrow dtypes <strong>[silent]</strong></h2>
+<p>For <code>Float64</code>, <code>Int64</code>, <code>boolean</code> (NumPy-nullable) and all <code>[pyarrow]</code> dtypes, <code>NaN</code> is now treated as missing everywhere, including NaN produced by arithmetic:</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"Float64"</span><span class="p">)</span>
+<span class="p">(</span><span class="n">s</span> <span class="o">/</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>          <span class="c1"># 2.3: [nan, &lt;NA&gt;] and (s/0).isna() -&gt; [False, True]</span>
+                          <span class="c1"># 3.1: [&lt;NA&gt;, &lt;NA&gt;] and .isna() -&gt; [True, True]</span></code></pre></figure>
+<p><code>pd.options.future.distinguish_nan_and_na = True</code> (experimental) restores a separate <code>NaN</code>. Plain <code>float64</code> columns are unaffected (<code>NaN</code> is their missing value).</p>
+<h2 id="values-array-to-numpy"><code>.values</code>, <code>.array</code>, <code>.to_numpy()</code></h2>
+<table>
+<thead>
+<tr>
+<th>Dtype</th>
+<th><code>.values</code> 3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>int/float/bool/<code>datetime64</code> (NumPy)</td>
+<td>ndarray (read-only if shared, <a href="copy-on-write.html">copy-on-write.md</a>)</td>
+</tr>
+<tr>
+<td><code>str</code>, <code>category</code>, <code>Int64</code>, <code>[pyarrow]</code></td>
+<td>ExtensionArray (not ndarray)</td>
+</tr>
+<tr>
+<td>tz-aware datetime, period, interval</td>
+<td>ndarray as before, plus <code>Pandas4Warning</code>; in 4.0 the ExtensionArray <strong>[warns]</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Use <code>.to_numpy()</code> when you need NumPy and <code>.array</code> when you want the pandas array; avoid <code>.values</code>.</p>
+<h2 id="other-indexing-and-constructor-changes">Other indexing and constructor changes</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>df.iloc[pd.Series([True, False])]</code> (boolean Series)</td>
+<td><code>NotImplementedError</code></td>
+<td>allowed (NumPy bool arrays worked on both)</td>
+</tr>
+<tr>
+<td><code>df[[True, False]]</code>-style mask passed to <code>df.filter(...)</code></td>
+<td>selects labels</td>
+<td>selects labels + <code>UserWarning</code> (3.1); use <code>df.filter(cond=mask)</code></td>
+</tr>
+<tr>
+<td><code>pd.DataFrame([[1, 2], [3]])</code> (ragged rows)</td>
+<td>pads with NaN</td>
+<td>pads + <code>Pandas4Warning</code> <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td>tuple keys in <code>resample(...)[(&quot;a&quot;, &quot;b&quot;)]</code></td>
+<td>selects columns</td>
+<td><code>Pandas4Warning</code>; use a list</td>
+</tr>
+<tr>
+<td>logical ops with lists: <code>s &amp; [True, False]</code></td>
+<td>works</td>
+<td><code>TypeError</code>; wrap in <code>np.array</code> or <code>pd.Series</code></td>
+</tr>
+<tr>
+<td>arithmetic with <code>tuple</code>/<code>range</code> (<code>s + (1, 2)</code>)</td>
+<td>element-wise</td>
+<td>element-wise + <code>Pandas4Warning</code> (3.1); use a list or array</td>
+</tr>
+<tr>
+<td><code>df.sum(axis=1)</code> with bool + numeric columns</td>
+<td>object path</td>
+<td>NumPy dtype (3.1): may overflow ints</td>
+</tr>
+</tbody>
+</table>
+</main>
+<footer>Generated from the Markdown sources in pandas/.</footer>
+</body>
+</html>

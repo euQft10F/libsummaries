@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Removed and renamed APIs (loud failures)</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="upgrade-workflow.html">Upgrade steps</a><a href="strings.html">Strings</a><a href="copy-on-write.html">Copy-on-Write</a><a href="datetimes.html">Datetimes</a><a href="dtypes-and-indexing.html">Dtypes & indexing</a><a href="groupby-and-reshaping.html">Groupby & reshaping</a><a href="io.html">I/O</a><a href="pyarrow-backend.html">PyArrow backend</a><a href="removed-apis.html" aria-current="page">Removed APIs</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="removed-and-renamed-apis-loud-failures">Removed and renamed APIs (loud failures)</h1>
+<p>Read when: code fails after the upgrade with <code>AttributeError</code>, <code>TypeError: unexpected keyword argument</code>, <code>ValueError: Invalid frequency</code> or similar. All of these warned on 2.3 (run it with <code>-W error::FutureWarning</code> to find them before upgrading).</p>
+<h2 id="methods-and-attributes">Methods and attributes</h2>
+<table>
+<thead>
+<tr>
+<th>Removed</th>
+<th>Replacement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>df.applymap(f)</code>, <code>Styler.applymap</code></td>
+<td><code>df.map(f)</code>, <code>Styler.map</code></td>
+</tr>
+<tr>
+<td><code>df.first(&quot;3D&quot;)</code>, <code>df.last(&quot;3D&quot;)</code></td>
+<td><code>df.loc[df.index &lt; df.index[0] + pd.Timedelta(&quot;3D&quot;)]</code></td>
+</tr>
+<tr>
+<td><code>df.swapaxes</code>, <code>s.swapaxes</code></td>
+<td><code>df.T</code> / <code>transpose</code></td>
+</tr>
+<tr>
+<td><code>df.bool()</code>, <code>s.bool()</code></td>
+<td><code>bool(s.iloc[0])</code> / <code>s.item()</code></td>
+</tr>
+<tr>
+<td><code>int(s)</code>, <code>float(s)</code> on a 1-element Series</td>
+<td><code>int(s.iloc[0])</code>, <code>s.item()</code></td>
+</tr>
+<tr>
+<td><code>s.ravel()</code></td>
+<td><code>s.to_numpy().ravel()</code></td>
+</tr>
+<tr>
+<td><code>s.view(&quot;int64&quot;)</code></td>
+<td><code>s.astype(&quot;int64&quot;)</code> (mind the datetime unit, <a href="datetimes.html">datetimes.md</a>)</td>
+</tr>
+<tr>
+<td><code>pd.value_counts(x)</code></td>
+<td><code>pd.Series(x).value_counts()</code></td>
+</tr>
+<tr>
+<td><code>Index.format()</code></td>
+<td><code>idx.astype(str)</code> / <code>idx.map(fmt)</code></td>
+</tr>
+<tr>
+<td><code>Index.is_numeric()</code>, <code>.is_integer()</code>, <code>.is_boolean()</code>, <code>.is_floating()</code>, <code>.is_object()</code>, <code>.is_categorical()</code>, <code>.is_interval()</code>, <code>.holds_integer()</code></td>
+<td><code>pd.api.types.is_numeric_dtype(idx)</code> etc.</td>
+</tr>
+<tr>
+<td><code>pd.api.types.is_interval</code>, <code>is_period</code></td>
+<td><code>isinstance(x, pd.Interval)</code> / <code>pd.Period</code></td>
+</tr>
+<tr>
+<td><code>Categorical.to_list()</code></td>
+<td><code>.tolist()</code></td>
+</tr>
+<tr>
+<td><code>df._data</code>, <code>s._data</code></td>
+<td><code>df._mgr</code> is private; use public API</td>
+</tr>
+<tr>
+<td><code>DataFrameGroupBy.grouper</code>, <code>.fillna</code>, <code>.dtypes</code>; <code>Resampler.fillna</code></td>
+<td><code>gb.ffill()</code>/<code>bfill()</code>; <code>df.dtypes</code></td>
+</tr>
+<tr>
+<td><code>GroupBy.quantile</code> on bool</td>
+<td>cast to int first</td>
+</tr>
+<tr>
+<td><code>Tick.delta</code>, <code>DateOffset.is_anchored()</code></td>
+<td><code>pd.Timedelta(offset)</code></td>
+</tr>
+<tr>
+<td><code>pd.read_gbq</code>, <code>df.to_gbq</code></td>
+<td><code>pandas_gbq</code></td>
+</tr>
+<tr>
+<td><code>pandas.io.sql.execute</code></td>
+<td>use the DB connection directly</td>
+</tr>
+<tr>
+<td><code>pd.arrays.PandasArray</code></td>
+<td><code>pd.arrays.NumpyExtensionArray</code></td>
+</tr>
+<tr>
+<td><code>DataFrame.from_records(df)</code></td>
+<td>pass the DataFrame directly</td>
+</tr>
+</tbody>
+</table>
+<h2 id="keyword-arguments">Keyword arguments</h2>
+<table>
+<thead>
+<tr>
+<th>Removed</th>
+<th>Replacement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>axis=</code> in <code>groupby</code>, <code>rolling</code>, <code>resample</code>, and all groupby methods</td>
+<td>transpose first, or <code>df.T.groupby(...)</code></td>
+</tr>
+<tr>
+<td><code>fillna(method=&quot;ffill&quot;)</code></td>
+<td><code>ffill()</code> / <code>bfill()</code></td>
+</tr>
+<tr>
+<td><code>replace(..., method=, limit=)</code>; <code>replace(to_replace)</code> without <code>value</code></td>
+<td><code>ffill()</code>; pass <code>value</code></td>
+</tr>
+<tr>
+<td><code>interpolate(method=&quot;pad&quot;/&quot;ffill&quot;/&quot;bfill&quot;)</code>, interpolate on <code>object</code></td>
+<td><code>ffill()</code>/<code>bfill()</code></td>
+</tr>
+<tr>
+<td><code>pct_change(limit=)</code>; <code>pct_change(fill_method=&quot;pad&quot;)</code></td>
+<td><code>s.ffill().pct_change()</code></td>
+</tr>
+<tr>
+<td><code>align(method=, limit=, fill_axis=, broadcast_axis=)</code></td>
+<td>fill after aligning</td>
+</tr>
+<tr>
+<td><code>resample(kind=)</code></td>
+<td><code>.to_period()</code>/<code>.to_timestamp()</code> on the result</td>
+</tr>
+<tr>
+<td><code>stack(dropna=, sort=)</code></td>
+<td><code>stack()</code> (new implementation); <code>dropna()</code> after</td>
+</tr>
+<tr>
+<td><code>groupby(...).apply(..., include_groups=True)</code></td>
+<td>select the columns you need explicitly</td>
+</tr>
+<tr>
+<td><code>Series.apply(convert_dtype=)</code></td>
+<td><code>.astype(...)</code> after</td>
+</tr>
+<tr>
+<td><code>to_datetime/to_timedelta/to_numeric(errors=&quot;ignore&quot;)</code></td>
+<td><code>errors=&quot;coerce&quot;</code> or try/except</td>
+</tr>
+<tr>
+<td><code>read_csv(delim_whitespace=, date_parser=, infer_datetime_format=, keep_date_col=, verbose=)</code>, nested <code>parse_dates</code></td>
+<td><code>sep=r&quot;\s+&quot;</code>, <code>date_format=</code>, combine after reading</td>
+</tr>
+<tr>
+<td><code>read_parquet(use_nullable_dtypes=)</code></td>
+<td><code>dtype_backend=</code></td>
+</tr>
+<tr>
+<td><code>Rolling.quantile(quantile=)</code></td>
+<td><code>q=</code></td>
+</tr>
+<tr>
+<td><code>DatetimeIndex(closed=, normalize=)</code>, <code>TimedeltaIndex(closed=, unit=)</code>, <code>PeriodIndex(ordinal=, year=, month=, ...)</code></td>
+<td><code>date_range(...)</code>, <code>pd.to_timedelta(..., unit=)</code>, <code>PeriodIndex.from_fields/from_ordinals</code></td>
+</tr>
+<tr>
+<td><code>Categorical(fastpath=)</code>, <code>Series(fastpath=)</code></td>
+<td>-</td>
+</tr>
+<tr>
+<td>positional args after the path in <code>to_csv</code>, <code>to_excel</code>, <code>to_json</code>, ...; positional args in <code>Series.to_dict</code>, <code>Index.sort_values</code>, <code>Index.rename</code> (except <code>name</code>)</td>
+<td>keywords</td>
+</tr>
+<tr>
+<td><code>SeriesGroupBy.agg({&quot;new_name&quot;: func})</code></td>
+<td><code>gb.agg(new_name=func)</code></td>
+</tr>
+<tr>
+<td><code>shift(freq=..., fill_value=...)</code> together</td>
+<td>one or the other</td>
+</tr>
+<tr>
+<td><code>concat(keys=...)</code> with wrong length; <code>ignore_index=True</code> with <code>keys</code></td>
+<td>fix the call</td>
+</tr>
+<tr>
+<td>option <code>mode.use_inf_as_na</code></td>
+<td><code>df.replace([np.inf, -np.inf], np.nan)</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="frequency-and-unit-strings">Frequency and unit strings</h2>
+<p><code>M</code>, <code>Q</code>, <code>Y</code>, <code>A</code>, <code>BM</code>, <code>BQ</code>, <code>BY</code>, <code>BA</code>, <code>SM</code>, <code>CBM</code>, <code>AS</code>, <code>BAS</code>, <code>H</code>, <code>BH</code>, <code>CBH</code>, <code>T</code>, <code>S</code>, <code>L</code>, <code>U</code>, <code>N</code> as offsets raise; see the table in <a href="datetimes.html">datetimes.md</a>.</p>
+<h2 id="deprecated-in-3-0-3-1-still-working-fix-now-to-avoid-4-0-breakage">Deprecated in 3.0/3.1, still working (fix now to avoid 4.0 breakage)</h2>
+<p><code>inplace=</code> on non-inplace methods; <code>copy=</code> keyword; <code>select_dtypes(include/exclude=object)</code> matching <code>str</code>; <code>fillna</code> with incompatible values; setting a new key with <code>.at</code>; <code>Series.map(arg=...)</code> (use <code>func=</code>); <code>set_index(verify_integrity=)</code>; <code>DataFrame.join(lsuffix=, rsuffix=)</code>; <code>Timestamp.utcnow</code>/<code>utcfromtimestamp</code>; <code>dayofweek</code>/<code>dayofyear</code>/<code>daysinmonth</code>/<code>weekday</code>; <code>infer_freq</code> returning strings; <code>to_json</code> default <code>date_format</code>; <code>ExcelFile.parse</code>; <code>read_excel</code> <code>xlrd</code>/<code>pyxlsb</code> engines; <code>read_parquet(engine=&quot;fastparquet&quot;)</code>; <code>read_csv(float_precision=)</code>; <code>convert_dtypes(infer_objects=, convert_string=, convert_integer=, convert_boolean=, convert_floating=)</code>; <code>DataFrame.from_dict</code> with a list; <code>DataFrame.from_records</code> with a dict; ragged list-of-lists in <code>DataFrame(...)</code>; <code>set_eng_float_format</code>; <code>future.infer_string</code> and <code>mode.copy_on_write</code> options; <code>Period(int)</code> meaning a year; <code>.values</code> on tz-aware/period/interval data; <code>GroupBy.nth[...]</code> with brackets; <code>Index.join</code> with non-Index argument. Run with <code>-W error::pandas.errors.PandasChangeWarning</code> to list them (<a href="upgrade-workflow.html">upgrade-workflow.md</a>).</p>
+</main>
+<footer>Generated from the Markdown sources in pandas/.</footer>
+</body>
+</html>

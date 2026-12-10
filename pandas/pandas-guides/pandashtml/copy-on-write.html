@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Copy-on-Write: writes never propagate between objects</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="upgrade-workflow.html">Upgrade steps</a><a href="strings.html">Strings</a><a href="copy-on-write.html" aria-current="page">Copy-on-Write</a><a href="datetimes.html">Datetimes</a><a href="dtypes-and-indexing.html">Dtypes & indexing</a><a href="groupby-and-reshaping.html">Groupby & reshaping</a><a href="io.html">I/O</a><a href="pyarrow-backend.html">PyArrow backend</a><a href="removed-apis.html">Removed APIs</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="copy-on-write-writes-never-propagate-between-objects">Copy-on-Write: writes never propagate between objects</h1>
+<p>Read when: code assigns into a DataFrame/Series, uses <code>inplace=True</code>, writes into a column it selected, mutates NumPy arrays obtained from pandas, or relied on <code>SettingWithCopyWarning</code>.</p>
+<h2 id="the-rule-3-0">The rule (3.0)</h2>
+<p>Every object you get from another one (a column <code>df[&quot;a&quot;]</code>, a slice, <code>df[mask]</code>, <code>df.loc[...]</code>, a row from <code>iterrows()</code>, the result of any method) <strong>behaves as a copy</strong>. Writing to it never changes the parent, and writing to the parent never changes it. pandas shares memory underneath and copies lazily on the first write, so this is not slower. The only way to change <code>df</code> is to write to <code>df</code> itself in one step: <code>df.loc[rows, cols] = value</code>, <code>df[&quot;col&quot;] = new_series</code>, <code>df.iloc[i, j] = value</code>.</p>
+<p><code>SettingWithCopyWarning</code> is gone, <code>mode.copy_on_write</code> no longer does anything, and defensive <code>.copy()</code> calls are no longer needed (they still work; they just copy eagerly).</p>
+<h2 id="rules">Rules</h2>
+<ul>
+<li>Update a subset of a column: <code>df.loc[mask, &quot;col&quot;] = value</code>. By position: <code>df.iloc[i, df.columns.get_loc(&quot;col&quot;)] = value</code>.</li>
+<li>Replace a column with a method result: <code>df[&quot;col&quot;] = df[&quot;col&quot;].fillna(0)</code>. Not <code>df[&quot;col&quot;].fillna(0, inplace=True)</code>.</li>
+<li>Several columns at once with <code>inplace</code>: call it on the DataFrame: <code>df.fillna({&quot;a&quot;: 0, &quot;b&quot;: 1}, inplace=True)</code>, <code>df.replace({&quot;a&quot;: {1: 5}}, inplace=True)</code>.</li>
+<li>Functions that modify a column must <strong>return</strong> it and the caller must assign: <code>df[&quot;a&quot;] = clean(df[&quot;a&quot;])</code>.</li>
+<li>Need a writable NumPy array? <code>arr = s.to_numpy(copy=True)</code> (or <code>.copy()</code>); arrays from <code>to_numpy()</code>/<code>.values</code> are read-only when they share memory.</li>
+<li>Don't keep extra references to intermediate frames you'll write to; reassign (<code>df = df.reset_index()</code>) so pandas can skip the copy.</li>
+<li>Prefer reassignment over <code>inplace=True</code>; in 3.1 <code>inplace</code> is deprecated on methods that never worked in place.</li>
+</ul>
+<h2 id="silent-changes">Silent changes</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>s = df[&quot;a&quot;]; s.iloc[0] = 100</code></td>
+<td><code>df</code> changed too</td>
+<td><code>df</code> unchanged; <strong>no warning</strong> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>def f(col): col.iloc[0] = 0</code> then <code>f(df[&quot;a&quot;])</code></td>
+<td><code>df</code> changed</td>
+<td>unchanged, no warning <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>for i, row in df.iterrows(): row[&quot;a&quot;] = 0</code></td>
+<td><code>df</code> changed (single-dtype frames)</td>
+<td>unchanged, no warning <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>sub = df[:2]; sub.iloc[0, 0] = 99</code></td>
+<td><code>df</code> changed, <code>SettingWithCopyWarning</code></td>
+<td>unchanged, no warning <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>arr = np.array([1, 2, 3]); s = pd.Series(arr); arr[0] = 100</code></td>
+<td><code>s</code> changed</td>
+<td><code>s</code> unchanged (constructors copy NumPy input) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>df[&quot;a&quot;].attrs[&quot;unit&quot;] = &quot;m&quot;</code></td>
+<td>kept on later <code>df[&quot;a&quot;]</code></td>
+<td>lost: each <code>df[&quot;a&quot;]</code> is a new object <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>df.fillna(0, inplace=True)</code> return value</td>
+<td><code>None</code></td>
+<td><code>df</code> itself (also <code>replace</code>, <code>ffill</code>, <code>bfill</code>, <code>interpolate</code>, <code>where</code>, <code>mask</code>, <code>clip</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>The first three are the dangerous ones: the old code relied on a view and nothing tells you it stopped working. The <code>copy_on_write = &quot;warn&quot;</code> mode in pandas 2.3 is the only automated way to find them (<a href="upgrade-workflow.html">upgrade-workflow.md</a>).</p>
+<h2 id="chained-assignment-no-effect-but-a-warning">Chained assignment: no effect, but a warning</h2>
+<p>These do nothing in 3.x. pandas prints <code>ChainedAssignmentError</code> (a <code>Warning</code>, shown by default; the code continues):</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>df[&quot;foo&quot;][df[&quot;bar&quot;] &gt; 5] = 100</code></td>
+<td>updates <code>df</code> (+<code>FutureWarning</code>)</td>
+<td><code>df</code> unchanged</td>
+</tr>
+<tr>
+<td><code>df[&quot;foo&quot;].iloc[0] = 100</code></td>
+<td>updates</td>
+<td>unchanged</td>
+</tr>
+<tr>
+<td><code>df.loc[&quot;x&quot;][&quot;a&quot;] = 50</code></td>
+<td>updates</td>
+<td>unchanged</td>
+</tr>
+<tr>
+<td><code>df[&quot;foo&quot;].fillna(0, inplace=True)</code> (also <code>replace</code>, <code>clip</code>, <code>update</code>, <code>interpolate</code>, ...)</td>
+<td>updates</td>
+<td>unchanged</td>
+</tr>
+</tbody>
+</table>
+<p>Fixes:</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"foo"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="s2">"bar"</span><span class="p">:</span> <span class="p">[</span><span class="mi">4</span><span class="p">,</span> <span class="mi">5</span><span class="p">,</span> <span class="mi">6</span><span class="p">]},</span> <span class="n">index</span><span class="o">=</span><span class="p">[</span><span class="s2">"x"</span><span class="p">,</span> <span class="s2">"y"</span><span class="p">,</span> <span class="s2">"z"</span><span class="p">])</span>
+
+<span class="n">df</span><span class="o">.</span><span class="n">loc</span><span class="p">[</span><span class="n">df</span><span class="p">[</span><span class="s2">"bar"</span><span class="p">]</span> <span class="o">&gt;</span> <span class="mi">5</span><span class="p">,</span> <span class="s2">"foo"</span><span class="p">]</span> <span class="o">=</span> <span class="mi">100</span>                 <span class="c1"># was df["foo"][df["bar"] &gt; 5] = 100</span>
+<span class="n">df</span><span class="o">.</span><span class="n">iloc</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="n">df</span><span class="o">.</span><span class="n">columns</span><span class="o">.</span><span class="n">get_loc</span><span class="p">(</span><span class="s2">"foo"</span><span class="p">)]</span> <span class="o">=</span> <span class="mi">100</span>        <span class="c1"># was df["foo"].iloc[0] = 100</span>
+<span class="n">df</span><span class="o">.</span><span class="n">loc</span><span class="p">[</span><span class="s2">"x"</span><span class="p">,</span> <span class="s2">"bar"</span><span class="p">]</span> <span class="o">=</span> <span class="mi">50</span>                            <span class="c1"># was df.loc["x"]["bar"] = 50</span>
+<span class="n">df</span><span class="p">[</span><span class="s2">"foo"</span><span class="p">]</span> <span class="o">=</span> <span class="n">df</span><span class="p">[</span><span class="s2">"foo"</span><span class="p">]</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="n">upper</span><span class="o">=</span><span class="mi">50</span><span class="p">)</span>               <span class="c1"># was df["foo"].clip(upper=50, inplace=True)</span>
+<span class="n">df</span><span class="o">.</span><span class="n">fillna</span><span class="p">({</span><span class="s2">"foo"</span><span class="p">:</span> <span class="mi">0</span><span class="p">},</span> <span class="n">inplace</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>                <span class="c1"># inplace on the frame itself is fine</span>
+<span class="n">df</span><span class="p">[</span><span class="s2">"foo"</span><span class="p">]</span> <span class="o">=</span> <span class="n">df</span><span class="p">[</span><span class="s2">"foo"</span><span class="p">]</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">df</span><span class="p">[</span><span class="s2">"bar"</span><span class="p">]</span> <span class="o">&lt;</span> <span class="mi">6</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>      <span class="c1"># conditional replace of a whole column</span></code></pre></figure>
+<p>To make the warning an error everywhere (recommended in tests): <code>warnings.filterwarnings(&quot;error&quot;, category=pd.errors.ChainedAssignmentError)</code>.</p>
+<h2 id="read-only-arrays-raises">Read-only arrays <strong>[raises]</strong></h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">])</span>
+<span class="n">arr</span> <span class="o">=</span> <span class="n">s</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">()</span>
+<span class="n">arr</span><span class="o">.</span><span class="n">flags</span><span class="o">.</span><span class="n">writeable</span>            <span class="c1"># False in 3.x (True in 2.x)</span>
+<span class="c1"># arr[0] = 9                   # ValueError: assignment destination is read-only</span>
+
+<span class="n">arr</span> <span class="o">=</span> <span class="n">s</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">copy</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>    <span class="c1"># independent, writable</span>
+<span class="n">arr</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="mi">9</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"a"</span><span class="p">:</span> <span class="p">[</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">]})</span>
+<span class="c1"># np.multiply(df["a"].values, 2, out=df["a"].values)   # ValueError: output array is read-only</span>
+<span class="n">df</span><span class="p">[</span><span class="s2">"a"</span><span class="p">]</span> <span class="o">=</span> <span class="n">df</span><span class="p">[</span><span class="s2">"a"</span><span class="p">]</span> <span class="o">*</span> <span class="mi">2</span>          <span class="c1"># do it the pandas way</span></code></pre></figure>
+<p><code>df.values</code> / <code>df.to_numpy()</code> is read-only when the frame is a single block of one dtype; mixed-dtype frames already return a fresh copy. In 3.1 <code>Index.values</code> and <code>Index.array</code> are read-only for every dtype. Forcing <code>arr.flags.writeable = True</code> works but writes into the pandas object behind its back: don't.</p>
+<h2 id="inplace-in-3-1-warns"><code>inplace</code> in 3.1 <strong>[warns]</strong></h2>
+<ul>
+<li>Deprecated (emits <code>Pandas4Warning</code>, removed later): <code>drop</code>, <code>rename</code>, <code>rename_axis</code>, <code>reset_index</code>, <code>set_index</code>, <code>dropna</code>, <code>drop_duplicates</code>, <code>sort_values</code>, <code>sort_index</code>, <code>eval</code>, <code>query</code>. They always made a new object anyway. Write <code>df = df.dropna()</code>.</li>
+<li>Kept: <code>fillna</code>, <code>replace</code>, <code>ffill</code>, <code>bfill</code>, <code>interpolate</code>, <code>where</code>, <code>mask</code>, <code>clip</code>, <code>update</code> (they can really write in place). Since 3.0 they return the object instead of <code>None</code>.</li>
+<li>The <code>copy=</code> keyword of <code>astype</code>, <code>rename</code>, <code>reindex</code>, <code>merge</code>, <code>align</code>, <code>set_axis</code>, <code>transpose</code>, <code>tz_localize</code>, <code>tz_convert</code>, <code>infer_objects</code>, <code>truncate</code>, <code>swaplevel</code>, <code>to_period</code>, <code>to_timestamp</code>, <code>reindex_like</code> has no effect and is deprecated: delete it.</li>
+<li><code>pd.options.mode.copy_on_write</code> and <code>mode.chained_assignment</code> are deprecated no-ops.</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in pandas/.</footer>
+</body>
+</html>

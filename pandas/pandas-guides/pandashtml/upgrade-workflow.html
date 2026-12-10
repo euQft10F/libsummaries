@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Upgrade workflow: pandas 2.x -&gt; 3.1</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="upgrade-workflow.html" aria-current="page">Upgrade steps</a><a href="strings.html">Strings</a><a href="copy-on-write.html">Copy-on-Write</a><a href="datetimes.html">Datetimes</a><a href="dtypes-and-indexing.html">Dtypes & indexing</a><a href="groupby-and-reshaping.html">Groupby & reshaping</a><a href="io.html">I/O</a><a href="pyarrow-backend.html">PyArrow backend</a><a href="removed-apis.html">Removed APIs</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="upgrade-workflow-pandas-2-x-3-1">Upgrade workflow: pandas 2.x -&gt; 3.1</h1>
+<p>Read when: planning or carrying out the upgrade, or deciding how to find what broke.</p>
+<h2 id="rules">Rules</h2>
+<ul>
+<li>Go through <strong>2.3.3 first</strong>. 2.3 has <code>FutureWarning</code>s and opt-in flags for most 3.0 changes; 3.0 removed those warnings together with the old behaviour, so on 3.x the old code just behaves differently.</li>
+<li>On 2.3, fix every pandas <code>FutureWarning</code> before jumping. Each one is a line whose behaviour changes or that raises on 3.x.</li>
+<li>Then switch on the 3.0 behaviour in 2.3 with the three flags below and re-run the tests. Only then install 3.1.</li>
+<li>On 3.1, make pandas warnings errors in tests: deprecations are now <code>DeprecationWarning</code>s, which Python hides outside <code>__main__</code> (so in your modules, in notebooks' imported code and in libraries).</li>
+<li>Tests are not enough: list the outputs that matter (row counts, sums, written CSV/JSON/Parquet files, database writes, plots) and diff them between the 2.3 and 3.1 runs. Most items marked <strong>[silent]</strong> in this guide don't fail tests.</li>
+<li>Keep NumPy &gt;= 2.0.2, Python &gt;= 3.11. Install <code>pyarrow</code> explicitly if you want the fast <code>str</code> dtype: pandas no longer pulls it in, and without it <code>str</code> columns are stored as Python objects (same semantics, slower).</li>
+</ul>
+<h2 id="step-1-on-pandas-2-3-3">Step 1: on pandas 2.3.3</h2>
+<figure class="code"><figcaption>Shell</figcaption><pre class="hl"><code>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"pandas==2.3.3"</span>
+python<span class="w"> </span>-W<span class="w"> </span>error::FutureWarning<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w">      </span><span class="c1"># or: pytest -W error::FutureWarning</span></code></pre></figure>
+<p>Fix what fails (each message names the replacement). Typical ones: <code>'M' is deprecated ... use 'ME'</code>, <code>Setting an item of incompatible dtype</code>, <code>Downcasting ... is deprecated</code>, <code>The default of observed=False is deprecated</code>, <code>DataFrameGroupBy.apply operated on the grouping columns</code>, <code>The provided callable &lt;function sum&gt; is currently using ...</code>, <code>ChainedAssignmentError: behaviour will change in pandas 3.0</code>, <code>Series.__getitem__ treating keys as positions is deprecated</code>.</p>
+<h2 id="step-2-opt-in-to-3-0-behaviour-on-2-3-3">Step 2: opt in to 3.0 behaviour on 2.3.3</h2>
+<p>Put this at the top of <code>conftest.py</code> (or the app entry point) and re-run:</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">pd</span><span class="o">.</span><span class="n">options</span><span class="o">.</span><span class="n">mode</span><span class="o">.</span><span class="n">copy_on_write</span> <span class="o">=</span> <span class="s2">"warn"</span>     <span class="c1"># first pass: warns wherever a write would behave differently</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">options</span><span class="o">.</span><span class="n">future</span><span class="o">.</span><span class="n">infer_string</span> <span class="o">=</span> <span class="kc">True</span>      <span class="c1"># str dtype for text, NaN for missing, astype(str) keeps NaN</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">options</span><span class="o">.</span><span class="n">future</span><span class="o">.</span><span class="n">no_silent_downcasting</span> <span class="o">=</span> <span class="kc">True</span></code></pre></figure>
+<ul>
+<li><code>copy_on_write = &quot;warn&quot;</code> is the only tool that finds the <strong>silent</strong> CoW cases (modifying a Series taken from a DataFrame, <code>iterrows</code> rows, views): it emits <code>FutureWarning: Setting a value on a view: behaviour will change in pandas 3.0</code>. It is noisy; fix real cases, then switch to <code>copy_on_write = True</code> to test the real 3.0 semantics.</li>
+<li><code>infer_string = True</code> makes 2.3 infer the same <code>str</code> dtype as 3.x (needs <code>pyarrow</code> for the fast storage).</li>
+<li>These options are no-ops/deprecated on 3.x (<code>mode.copy_on_write</code> has no effect; <code>future.infer_string</code> emits <code>Pandas4Warning</code>). Remove them after the upgrade.</li>
+</ul>
+<h2 id="step-3-on-pandas-3-1-2">Step 3: on pandas 3.1.2</h2>
+<figure class="code"><figcaption>Shell</figcaption><pre class="hl"><code>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"pandas==3.1.2"</span><span class="w"> </span>pyarrow
+pytest<span class="w"> </span>-W<span class="w"> </span>error::pandas.errors.PandasChangeWarning<span class="w"> </span>-W<span class="w"> </span>error::pandas.errors.ChainedAssignmentError</code></pre></figure>
+<p>Or in <code>pyproject.toml</code>:</p>
+<figure class="code"><figcaption>TOML</figcaption><pre class="hl"><code><span class="k">[tool.pytest.ini_options]</span>
+<span class="n">filterwarnings</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="s2">"error::pandas.errors.PandasChangeWarning"</span><span class="p">,</span><span class="w">   </span><span class="c1"># all pandas deprecations (Pandas4Warning, Pandas5Warning)</span>
+<span class="w">    </span><span class="s2">"error::pandas.errors.ChainedAssignmentError"</span><span class="p">,</span>
+<span class="p">]</span></code></pre></figure>
+<ul>
+<li><code>pandas.errors.PandasChangeWarning</code> is the base class of every pandas change warning in 3.x; <code>Pandas4Warning</code> (changes in 4.0) derives from it and from <code>DeprecationWarning</code>. Python only shows <code>DeprecationWarning</code> when it is triggered directly in <code>__main__</code>; a call inside your package is silent unless you add a filter. Verified: <code>select_dtypes(include=&quot;object&quot;)</code> in an imported module printed nothing; the same line in the main script printed the warning.</li>
+<li><code>ChainedAssignmentError</code> is a plain <code>Warning</code> subclass and is always shown (it is not an exception, despite the name). It means the assignment did nothing.</li>
+<li><code>pandas.errors.PandasChangeWarning</code> does not exist on 2.x: guard the filter if the same config runs on both.</li>
+</ul>
+<h2 id="step-4-grep-for-the-silent-patterns">Step 4: grep for the silent patterns</h2>
+<p>Run these on the code base; each hit needs a look (the regexes are approximate). In the Markdown source of this table <code>\|</code> is an escaped table pipe: type it as <code>|</code> (regex alternation).</p>
+<table>
+<thead>
+<tr>
+<th>Pattern (ripgrep)</th>
+<th>Why</th>
+<th>Read</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dtype\s*==\s*['&quot;]?(object|O)['&quot;]?|is_object_dtype|select_dtypes\(.*object</code></td>
+<td>text columns are <code>str</code> now</td>
+<td><a href="strings.html">strings.md</a></td>
+</tr>
+<tr>
+<td><code>astype\((str|&quot;str&quot;|'str')\)</code></td>
+<td>missing values stay missing</td>
+<td><a href="strings.html">strings.md</a></td>
+</tr>
+<tr>
+<td><code>is None|== None|isin\(\[None</code> on text columns, <code>where\(.*None\)</code>, <code>to_dict\(</code></td>
+<td><code>None</code> became <code>NaN</code> in text columns</td>
+<td><a href="strings.html">strings.md</a></td>
+</tr>
+<tr>
+<td><code>\]\[.*\]\s*=[^=]</code> (two brackets then <code>=</code>), <code>\.(loc|iloc)\[.*\]\[.*\]\s*=[^=]</code></td>
+<td>chained assignment</td>
+<td><a href="copy-on-write.html">copy-on-write.md</a></td>
+</tr>
+<tr>
+<td><code>\[&quot;\w+&quot;\]\.\w+\(.*inplace=True</code></td>
+<td>inplace method on a column</td>
+<td><a href="copy-on-write.html">copy-on-write.md</a></td>
+</tr>
+<tr>
+<td><code>iterrows\(\)</code> followed by assignment to the row</td>
+<td>never writes back</td>
+<td><a href="copy-on-write.html">copy-on-write.md</a></td>
+</tr>
+<tr>
+<td><code>astype\(['&quot;]?(int64|int)['&quot;]?\)</code> on datetimes, <code>10\*\*9</code>, <code>1e9</code>, <code>\.view\(</code></td>
+<td>unit is <code>us</code> now</td>
+<td><a href="datetimes.html">datetimes.md</a></td>
+</tr>
+<tr>
+<td><code>\.tz\.zone|\.localize\(|import pytz</code></td>
+<td><code>zoneinfo</code>, not <code>pytz</code></td>
+<td><a href="datetimes.html">datetimes.md</a></td>
+</tr>
+<tr>
+<td><code>agg\(np\.|transform\(np\.|apply\(np\.|agg\((sum|max|min)\)</code></td>
+<td>NumPy funcs used as-is</td>
+<td><a href="groupby-and-reshaping.html">groupby-and-reshaping.md</a></td>
+</tr>
+<tr>
+<td><code>groupby\(</code> on categorical columns, <code>pivot_table\(</code></td>
+<td><code>observed=True</code> default</td>
+<td><a href="groupby-and-reshaping.html">groupby-and-reshaping.md</a></td>
+</tr>
+<tr>
+<td><code>\.replace\(\{</code> mapping strings to numbers, <code>fillna\(|ffill\(|bfill\(</code> on object columns</td>
+<td>no more silent downcast</td>
+<td><a href="dtypes-and-indexing.html">dtypes-and-indexing.md</a></td>
+</tr>
+<tr>
+<td><code>[a-z_]+\[\d+\]</code> on Series with non-integer index</td>
+<td>integer keys are labels</td>
+<td><a href="dtypes-and-indexing.html">dtypes-and-indexing.md</a></td>
+</tr>
+<tr>
+<td><code>freq=&quot;?(M|Q|Y|H|T|S|L|U|N|A)&quot;?\b</code>, <code>resample\(&quot;(M|Q|Y|H|T)</code></td>
+<td>aliases removed (raises)</td>
+<td><a href="datetimes.html">datetimes.md</a></td>
+</tr>
+</tbody>
+</table>
+<h2 id="step-5-compare-outputs">Step 5: compare outputs</h2>
+<ul>
+<li>Diff <code>df.dtypes</code> of the important frames between runs: expect <code>object</code> -&gt; <code>str</code>, <code>datetime64[ns]</code> -&gt; <code>datetime64[us]</code>; anything else is worth a look.</li>
+<li>Diff files the code writes. CSV/Parquet text is usually identical; Parquet timestamp columns are now stored as microseconds; JSON from <code>json.dumps(df.to_dict(...))</code> may now contain <code>NaN</code> (<a href="strings.html">strings.md</a>).</li>
+<li>Diff counts after filters on text columns (<code>str.contains</code> with missing values now gives <code>False</code>, see <a href="strings.html">strings.md</a>) and after groupby on categoricals.</li>
+</ul>
+<h2 id="compatibility-helpers-for-code-that-must-run-on-2-x-and-3-x">Compatibility helpers for code that must run on 2.x and 3.x</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pandas.api.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">is_string_dtype</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"name"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"x"</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="s2">"n"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">]})</span>
+<span class="n">s</span> <span class="o">=</span> <span class="n">df</span><span class="p">[</span><span class="s2">"name"</span><span class="p">]</span>
+<span class="n">ts</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">to_datetime</span><span class="p">(</span><span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="s2">"2024-01-01"</span><span class="p">]))</span>
+
+<span class="n">PANDAS3</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">pd</span><span class="o">.</span><span class="n">__version__</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"."</span><span class="p">)[</span><span class="mi">0</span><span class="p">])</span> <span class="o">&gt;=</span> <span class="mi">3</span>
+
+<span class="n">text_cols</span> <span class="o">=</span> <span class="p">[</span><span class="n">c</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">df</span><span class="o">.</span><span class="n">columns</span> <span class="k">if</span> <span class="n">is_string_dtype</span><span class="p">(</span><span class="n">df</span><span class="p">[</span><span class="n">c</span><span class="p">]</span><span class="o">.</span><span class="n">dtype</span><span class="p">)]</span>    <span class="c1"># any object column on 2.x, str/string on 3.x</span>
+<span class="c1"># not is_string_dtype(df[c]): on 2.x, passing the Series inspects values and gives False when there is a None/NaN</span>
+<span class="n">df</span><span class="o">.</span><span class="n">select_dtypes</span><span class="p">(</span><span class="n">include</span><span class="o">=</span><span class="p">[</span><span class="s2">"object"</span><span class="p">,</span> <span class="s2">"string"</span><span class="p">])</span>                          <span class="c1"># text columns on both; "str" raises on 2.x</span>
+<span class="n">s</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">na_action</span><span class="o">=</span><span class="s2">"ignore"</span><span class="p">)</span>                                          <span class="c1"># stringify, keep missing, both versions</span>
+<span class="n">s</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">object</span> <span class="k">if</span> <span class="ow">not</span> <span class="n">PANDAS3</span> <span class="k">else</span> <span class="s2">"str"</span><span class="p">)</span>                              <span class="c1"># dense text column on both</span>
+<span class="n">epoch_s</span> <span class="o">=</span> <span class="p">(</span><span class="n">ts</span> <span class="o">-</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"1970-01-01"</span><span class="p">))</span> <span class="o">//</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timedelta</span><span class="p">(</span><span class="s2">"1s"</span><span class="p">)</span>       <span class="c1"># unit-independent epoch seconds</span></code></pre></figure>
+</main>
+<footer>Generated from the Markdown sources in pandas/.</footer>
+</body>
+</html>

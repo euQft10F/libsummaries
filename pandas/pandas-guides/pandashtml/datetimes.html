@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Datetimes: units, time zones, offsets, parsing</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="upgrade-workflow.html">Upgrade steps</a><a href="strings.html">Strings</a><a href="copy-on-write.html">Copy-on-Write</a><a href="datetimes.html" aria-current="page">Datetimes</a><a href="dtypes-and-indexing.html">Dtypes & indexing</a><a href="groupby-and-reshaping.html">Groupby & reshaping</a><a href="io.html">I/O</a><a href="pyarrow-backend.html">PyArrow backend</a><a href="removed-apis.html">Removed APIs</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="datetimes-units-time-zones-offsets-parsing">Datetimes: units, time zones, offsets, parsing</h1>
+<p>Read when: code converts datetimes to/from integers, depends on <code>datetime64[ns]</code>, uses <code>pytz</code> objects, adds <code>Day</code> offsets across DST, uses frequency strings, or parses dates.</p>
+<h2 id="resolution-microseconds-by-default">Resolution: microseconds by default</h2>
+<p>In 2.x almost every datetime/timedelta was <code>datetime64[ns]</code>. In 3.x pandas infers a unit:</p>
+<table>
+<thead>
+<tr>
+<th>Input</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>strings (<code>to_datetime</code>, <code>read_csv(parse_dates=)</code>, <code>Timestamp(&quot;...&quot;)</code>)</td>
+<td><code>ns</code></td>
+<td><code>us</code>; <code>ns</code> only if the string has 7-9 fractional digits</td>
+</tr>
+<tr>
+<td><code>datetime.datetime</code> objects, <code>pd.Series([dt])</code></td>
+<td><code>ns</code></td>
+<td><code>us</code></td>
+</tr>
+<tr>
+<td><code>np.datetime64</code> values</td>
+<td><code>ns</code></td>
+<td>their own unit (capped to <code>s</code>..<code>ns</code>)</td>
+</tr>
+<tr>
+<td>numbers with <code>unit=</code> (<code>to_datetime(x, unit=&quot;s&quot;)</code>, <code>to_timedelta</code>)</td>
+<td><code>ns</code></td>
+<td><code>us</code> (3.1; 3.0 used the input unit). Floats can still give <code>ns</code></td>
+</tr>
+<tr>
+<td>integers without <code>unit</code> (<code>to_datetime(1700000000000000000)</code>)</td>
+<td><code>ns</code></td>
+<td><code>ns</code> (they are nanoseconds)</td>
+</tr>
+<tr>
+<td><code>date_range</code>, <code>timedelta_range</code></td>
+<td><code>ns</code></td>
+<td>inferred from start/end/freq, usually <code>us</code></td>
+</tr>
+<tr>
+<td><code>read_parquet</code></td>
+<td><code>ns</code></td>
+<td>the unit stored in the file: <code>us</code> for files written by 3.x, <code>ns</code> for files written by 2.x</td>
+</tr>
+</tbody>
+</table>
+<p>Benefit: dates outside 1677-2262 now work (<code>pd.to_datetime([&quot;2300-01-01&quot;])</code> raised <code>OutOfBoundsDatetime</code> in 2.x).</p>
+<h3 id="what-breaks-silently-integer-conversion-silent">What breaks silently: integer conversion <strong>[silent]</strong></h3>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">to_datetime</span><span class="p">(</span><span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="s2">"2024-01-01"</span><span class="p">]))</span>       <span class="c1"># datetime64[us] in 3.x</span>
+<span class="n">s</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"int64"</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>        <span class="c1"># 2.3: [1704067200000000000]   3.1: [1704067200000000]  (us, not ns)</span>
+<span class="p">(</span><span class="n">s</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"int64"</span><span class="p">)</span> <span class="o">//</span> <span class="mi">10</span><span class="o">**</span><span class="mi">9</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>   <span class="c1"># 2.3: [1704067200]      3.1: [1704067]  &lt;- wrong epoch seconds</span></code></pre></figure>
+<p>Same for <code>DatetimeIndex.asi8</code>, <code>s.to_numpy()</code> (now <code>datetime64[us]</code>), <code>Timestamp._value</code>, <code>Period.end_time</code> (<code>...59.999999</code> instead of <code>...59.999999999</code>), sub-microsecond <code>Timedelta</code> arithmetic on <code>us</code> data (<code>to_timedelta([1], unit=&quot;s&quot;) / 3</code> gives <code>0.333333</code> s, not <code>0.333333333</code>).</p>
+<p>Unit-independent replacements (same result on 2.x and 3.x):</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">to_datetime</span><span class="p">(</span><span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="s2">"2024-01-01"</span><span class="p">]))</span>
+<span class="n">epoch_s</span>  <span class="o">=</span> <span class="p">(</span><span class="n">s</span> <span class="o">-</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"1970-01-01"</span><span class="p">))</span> <span class="o">//</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timedelta</span><span class="p">(</span><span class="s2">"1s"</span><span class="p">)</span>     <span class="c1"># [1704067200]</span>
+<span class="n">epoch_ms</span> <span class="o">=</span> <span class="p">(</span><span class="n">s</span> <span class="o">-</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"1970-01-01"</span><span class="p">))</span> <span class="o">//</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timedelta</span><span class="p">(</span><span class="s2">"1ms"</span><span class="p">)</span>
+<span class="n">epoch_ns</span> <span class="o">=</span> <span class="n">s</span><span class="o">.</span><span class="n">dt</span><span class="o">.</span><span class="n">as_unit</span><span class="p">(</span><span class="s2">"ns"</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"int64"</span><span class="p">)</span>                         <span class="c1"># force the unit first</span>
+<span class="n">secs</span>     <span class="o">=</span> <span class="n">s</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"datetime64[s]"</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"int64"</span><span class="p">)</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"2024-01-01"</span><span class="p">)</span><span class="o">.</span><span class="n">value</span>                                      <span class="c1"># .value is always ns</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"2024-01-01"</span><span class="p">)</span><span class="o">.</span><span class="n">timestamp</span><span class="p">()</span>                                <span class="c1"># float seconds</span></code></pre></figure>
+<p>To keep <code>ns</code> everywhere (e.g. to match stored data or another system): <code>s.dt.as_unit(&quot;ns&quot;)</code>, <code>pd.to_datetime(x).as_unit(&quot;ns&quot;)</code>, <code>pd.date_range(..., unit=&quot;ns&quot;)</code>. <code>Series.view(&quot;int64&quot;)</code> was removed (use <code>astype</code>).</p>
+<h3 id="mixed-units-are-fine">Mixed units are fine</h3>
+<p>Merging/joining/comparing <code>datetime64[us]</code> with <code>datetime64[ns]</code> works (keys match); <code>concat</code> gives the finer unit. Exact <code>dtype</code> checks are not fine: <code>df.t.dtype == &quot;datetime64[ns]&quot;</code> is now <code>False</code>. Use <code>pd.api.types.is_datetime64_any_dtype(s.dtype)</code>. In 3.1 <code>select_dtypes(include=&quot;datetime64[ns]&quot;)</code> selects <strong>only</strong> <code>ns</code> columns; use <code>&quot;datetime64&quot;</code> or <code>&quot;datetime&quot;</code> for all.</p>
+<h2 id="time-zones-zoneinfo-not-pytz">Time zones: <code>zoneinfo</code>, not <code>pytz</code></h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pd.Timestamp(&quot;2024-01-01&quot;, tz=&quot;Europe/Berlin&quot;).tz</code></td>
+<td><code>pytz</code> object</td>
+<td><code>zoneinfo.ZoneInfo('Europe/Berlin')</code></td>
+</tr>
+<tr>
+<td><code>ts.tz.zone</code></td>
+<td><code>'Europe/Berlin'</code></td>
+<td><code>AttributeError</code> (use <code>str(ts.tz)</code> or <code>ts.tz.key</code>) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>ts.tz.localize(naive_dt)</code></td>
+<td>works</td>
+<td><code>AttributeError</code> (use <code>pd.Timestamp(naive).tz_localize(tz)</code> or <code>naive.replace(tzinfo=ZoneInfo(...))</code>) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td>ambiguous/nonexistent DST times</td>
+<td><code>pytz</code> exceptions</td>
+<td><code>ValueError</code></td>
+</tr>
+<tr>
+<td><code>&quot;UTC&quot;</code></td>
+<td><code>pytz.UTC</code> / <code>datetime.timezone.utc</code></td>
+<td><code>datetime.timezone.utc</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>pytz</code> is no longer installed with pandas; <code>import pytz</code> fails in a fresh environment unless you depend on it. Passing <code>pytz</code> objects to pandas still works. <code>dateutil</code> zones (<code>&quot;dateutil/US/Pacific&quot;</code>) need pandas &gt;= 3.1.1 with python-dateutil &gt;= 3.0.</p>
+<h2 id="day-is-a-calendar-day-across-dst-silent"><code>Day</code> is a calendar day across DST <strong>[silent]</strong></h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">ts</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"2025-03-08 08:00"</span><span class="p">,</span> <span class="n">tz</span><span class="o">=</span><span class="s2">"US/Eastern"</span><span class="p">)</span>
+<span class="n">ts</span> <span class="o">+</span> <span class="n">pd</span><span class="o">.</span><span class="n">offsets</span><span class="o">.</span><span class="n">Day</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>      <span class="c1"># 2.3: 2025-03-09 09:00-04:00   3.1: 2025-03-09 08:00-04:00</span>
+<span class="n">ts</span> <span class="o">+</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timedelta</span><span class="p">(</span><span class="n">days</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>   <span class="c1"># both: 2025-03-09 09:00-04:00  (exact 24 h)</span></code></pre></figure>
+<p>Use <code>Timedelta(hours=24)</code> for elapsed time, <code>Day</code>/<code>&quot;D&quot;</code> for wall-clock days. <code>Day(1) == Hour(24)</code> is now <code>False</code>, and adding <code>Day</code> can land on a nonexistent/ambiguous local time and raise.</p>
+<h2 id="frequency-aliases-removed-raises">Frequency aliases removed <strong>[raises]</strong></h2>
+<p><code>ValueError: Invalid frequency: M</code> and similar. Rename:</p>
+<table>
+<thead>
+<tr>
+<th>Removed</th>
+<th>Use</th>
+<th>Removed</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>M</code></td>
+<td><code>ME</code> (month end)</td>
+<td><code>H</code></td>
+<td><code>h</code></td>
+</tr>
+<tr>
+<td><code>Q</code></td>
+<td><code>QE</code></td>
+<td><code>BH</code>, <code>CBH</code></td>
+<td><code>bh</code>, <code>cbh</code></td>
+</tr>
+<tr>
+<td><code>Y</code>, <code>A</code></td>
+<td><code>YE</code></td>
+<td><code>T</code></td>
+<td><code>min</code></td>
+</tr>
+<tr>
+<td><code>BM</code>, <code>SM</code>, <code>CBM</code></td>
+<td><code>BME</code>, <code>SME</code>, <code>CBME</code></td>
+<td><code>S</code></td>
+<td><code>s</code></td>
+</tr>
+<tr>
+<td><code>BQ</code>, <code>BY</code>, <code>BA</code></td>
+<td><code>BQE</code>, <code>BYE</code>, <code>BYE</code></td>
+<td><code>L</code></td>
+<td><code>ms</code></td>
+</tr>
+<tr>
+<td><code>AS</code>, <code>BAS</code></td>
+<td><code>YS</code>, <code>BYS</code></td>
+<td><code>U</code>, <code>N</code></td>
+<td><code>us</code>, <code>ns</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>MS</code>, <code>QS</code>, <code>YS</code>, <code>D</code>, <code>W</code>, <code>B</code> are unchanged. Lowercase <code>d</code>, <code>w</code>, <code>b</code> warn (use upper case). As <code>Timedelta</code>/<code>to_timedelta</code> units, <code>&quot;T&quot;</code>, <code>&quot;L&quot;</code>, <code>&quot;U&quot;</code>, <code>&quot;N&quot;</code> raise and <code>&quot;H&quot;</code>, <code>&quot;S&quot;</code> still work with a <code>Pandas4Warning</code>; use <code>&quot;h&quot;</code>, <code>&quot;min&quot;</code>, <code>&quot;s&quot;</code>, <code>&quot;ms&quot;</code>, <code>&quot;us&quot;</code>, <code>&quot;ns&quot;</code>. These apply to <code>resample</code>, <code>date_range</code>, <code>asfreq</code>, <code>to_period</code>, <code>Grouper(freq=)</code>, <code>rolling(&quot;...&quot;)</code>.</p>
+<h2 id="parsing">Parsing</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>to_datetime([...], errors=&quot;ignore&quot;)</code></td>
+<td>returns input</td>
+<td><code>ValueError</code> (use <code>errors=&quot;coerce&quot;</code> or try/except) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td>strings with different UTC offsets</td>
+<td><code>object</code> Index + warning</td>
+<td><code>ValueError: Mixed timezones detected</code> (pass <code>utc=True</code>) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>to_datetime([&quot;1700000000&quot;], unit=&quot;s&quot;)</code> (numeric strings)</td>
+<td>epoch seconds</td>
+<td>parsed as a date string -&gt; error (convert with <code>pd.to_numeric</code> first) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>read_csv(..., date_parser=f)</code>, <code>infer_datetime_format=</code>, <code>keep_date_col=</code>, <code>parse_dates=[[&quot;d&quot;, &quot;t&quot;]]</code></td>
+<td>warnings</td>
+<td><code>TypeError</code> (use <code>date_format=</code>, or combine columns then <code>to_datetime</code>) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>pd.Timestamp(datetime(2020,12,31), hour=5)</code></td>
+<td>silently ignored <code>hour</code></td>
+<td><code>ValueError</code> (3.1) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>pd.Timedelta(&quot;3:25:00 PM&quot;)</code></td>
+<td>3 h 25 min (PM dropped)</td>
+<td><code>ValueError</code> (3.1) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td>unrecognised time zone in a string</td>
+<td>silently local</td>
+<td><code>ValueError</code></td>
+</tr>
+</tbody>
+</table>
+<p>Unchanged: the format is still inferred from the <strong>first</strong> non-missing value; mixed formats raise unless <code>format=&quot;mixed&quot;</code> or <code>format=&quot;ISO8601&quot;</code>.</p>
+<h2 id="other-datetime-changes">Other datetime changes</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>s.dt.to_pydatetime()</code></td>
+<td><code>ndarray</code></td>
+<td><code>Series</code> of <code>datetime</code></td>
+</tr>
+<tr>
+<td><code>pd.Timedelta(nanoseconds=999).total_seconds()</code></td>
+<td><code>0.0</code></td>
+<td><code>9.99e-07</code> (3.1)</td>
+</tr>
+<tr>
+<td><code>tz_aware_series.values</code></td>
+<td><code>datetime64</code> ndarray in UTC</td>
+<td>same, plus <code>Pandas4Warning</code>; use <code>.dt.tz_convert(None).to_numpy()</code> or <code>.array</code> <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td><code>pd.infer_freq(...)</code>, <code>idx.inferred_freq</code></td>
+<td><code>'D'</code></td>
+<td><code>'D'</code> + <code>Pandas4Warning</code> (will return an offset; set <code>pd.set_option(&quot;future.infer_freq_returns_offset&quot;, True)</code>) <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td>slicing a <code>DatetimeIndex</code> with <code>datetime.date</code></td>
+<td>works</td>
+<td>works + <code>Pandas4Warning</code> (use <code>pd.Timestamp(d)</code>) <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td><code>df.to_json()</code> with datetimes</td>
+<td>epoch ms</td>
+<td>epoch ms + <code>Pandas4Warning</code> (pass <code>date_format=&quot;iso&quot;</code> or <code>&quot;epoch&quot;</code> explicitly) <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td><code>Timestamp.utcnow()</code>, <code>utcfromtimestamp()</code></td>
+<td>ok</td>
+<td>deprecated: <code>Timestamp.now(&quot;UTC&quot;)</code>, <code>Timestamp.fromtimestamp(t, &quot;UTC&quot;)</code></td>
+</tr>
+<tr>
+<td><code>dayofweek</code>, <code>dayofyear</code>, <code>daysinmonth</code>, <code>weekday</code> properties</td>
+<td>ok</td>
+<td>deprecated (3.1): <code>day_of_week</code>, <code>day_of_year</code>, <code>days_in_month</code></td>
+</tr>
+<tr>
+<td><code>&quot;2014Q2&quot;</code> parsed as a date</td>
+<td>ok</td>
+<td>deprecated (3.1): use <code>pd.Period(&quot;2014Q2&quot;)</code></td>
+</tr>
+<tr>
+<td><code>DataFrame.first(&quot;1D&quot;)</code> / <code>.last(...)</code></td>
+<td>warning</td>
+<td>removed: <code>df.loc[df.index &lt; df.index[0] + pd.Timedelta(&quot;1D&quot;)]</code></td>
+</tr>
+<tr>
+<td><code>resample(kind=...)</code>, <code>rolling(axis=...)</code>, <code>groupby(axis=...)</code></td>
+<td>warning</td>
+<td><code>TypeError</code></td>
+</tr>
+</tbody>
+</table>
+</main>
+<footer>Generated from the Markdown sources in pandas/.</footer>
+</body>
+</html>

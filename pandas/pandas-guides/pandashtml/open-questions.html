@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open questions, limits of this guide, known bugs</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="upgrade-workflow.html">Upgrade steps</a><a href="strings.html">Strings</a><a href="copy-on-write.html">Copy-on-Write</a><a href="datetimes.html">Datetimes</a><a href="dtypes-and-indexing.html">Dtypes & indexing</a><a href="groupby-and-reshaping.html">Groupby & reshaping</a><a href="io.html">I/O</a><a href="pyarrow-backend.html">PyArrow backend</a><a href="removed-apis.html">Removed APIs</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="open-questions-limits-of-this-guide-known-bugs">Open questions, limits of this guide, known bugs</h1>
+<p>Read when: something in your project contradicts this guide, or you need to know what was not verified.</p>
+<h2 id="how-this-guide-was-checked">How this guide was checked</h2>
+<ul>
+<li>Every behaviour in a table or code block was run on pandas 2.3.3 and 3.1.2 side by side (Python 3.13, NumPy 2.5.5, PyArrow 26.0.1, python-dateutil 4.0.0), plus 3.1.2 without PyArrow for the <code>str</code> fallback. Rows that cite release notes without a probe are limited to removed keywords and dependency versions.</li>
+<li>Sources: the 3.0.0-3.1.2 release notes and the &quot;Migration guides&quot; (copy-on-write, string dtype) and &quot;PyArrow functionality&quot; pages of the user guide at tag <code>v3.1.2</code> (commit <code>c00460c</code>, 2026-11-30).</li>
+</ul>
+<h2 id="not-verified-here">Not verified here</h2>
+<ul>
+<li>Excel (<code>openpyxl</code>, <code>calamine</code>), HTML/XML (<code>lxml</code>), HDF5, SPSS, Stata, Iceberg, SQLAlchemy/ADBC drivers other than <code>sqlite3</code>, cloud filesystems (<code>fsspec</code>, <code>s3fs</code>, <code>gcsfs</code>).</li>
+<li>Plotting (matplotlib) with <code>str</code>, PyArrow or <code>us</code> datetime data.</li>
+<li>Third-party libraries on pandas 3: scikit-learn, statsmodels, seaborn, plotly, pandera, Dask, Modin, xarray, pandas-stubs. Many had to adapt to <code>str</code> and copy-on-write; check each one's changelog and minimum version.</li>
+<li>Performance figures: only memory for short strings was measured; speed claims (CSV 2-3x, parallel reads) are from the release notes.</li>
+<li>Free-threaded Python builds; Windows/ARM-specific behaviour (3.0.1 fixed a Windows-only PyArrow merge bug with NaN keys).</li>
+<li>Python 3.14: <code>ChainedAssignmentError</code> detection relies on reference counts; the release notes mention fixes for newer Pythons. Verified only on 3.13.</li>
+</ul>
+<h2 id="known-bugs-and-surprises-found-while-testing-3-1-2">Known bugs and surprises found while testing 3.1.2</h2>
+<ul>
+<li>Assigning or <code>fillna</code>-ing a non-integral float into an <code>int64[pyarrow]</code> column truncates silently (<code>2.7</code> -&gt; <code>2</code>), also on 2.3.3. <code>Int64</code> raises instead; <code>astype</code> raises <code>ArrowInvalid</code>. Not found in the 3.1.2 release notes.</li>
+<li><code>set_index</code> on a <code>timestamp[...][pyarrow]</code> column gives a generic <code>Index</code>; date-string selection (<code>df.loc[&quot;2024-01&quot;]</code>) raises <code>KeyError</code>. Convert to <code>DatetimeIndex</code>.</li>
+<li>Merging <code>str</code>/<code>string[pyarrow]</code>/<code>large_string[pyarrow]</code> keys of different string types works but leaves an <code>object</code> key column; <code>concat</code> of <code>large_string</code> and <code>string</code> columns gives <code>object</code>.</li>
+<li><code>pd.Series(...).str.contains()</code> on the default <code>str</code> dtype returns <code>False</code> (not missing) for missing values, so <code>~</code> selects them.</li>
+<li><code>pd.api.types.is_string_dtype(series)</code> on 2.x returns <code>False</code> for an object column of strings that contains a missing value; pass <code>series.dtype</code>.</li>
+<li>2.3 <code>to_csv(float_format=&quot;{:.2f}&quot;)</code> writes the literal format string into every cell instead of raising.</li>
+<li><code>Timedelta</code> units <code>&quot;H&quot;</code> and <code>&quot;S&quot;</code> still work with a <code>Pandas4Warning</code> in 3.1 although the 3.0 notes list them as removed; <code>&quot;T&quot;</code>, <code>&quot;L&quot;</code>, <code>&quot;U&quot;</code>, <code>&quot;N&quot;</code> raise.</li>
+<li>Regex behaviour with PyArrow string storage changed in 3.0 and was mostly restored in 3.1/3.1.1 (<code>\d</code>, <code>\w</code>, <code>\s</code>, <code>\b</code>, <code>$</code>, <code>\u</code> escapes). Pin &gt;= 3.1.1 if regexes over non-ASCII text matter.</li>
+<li>3.0.x patch releases fixed several copy-on-write leaks for PyArrow-backed columns (<code>ffill</code>/<code>bfill</code> sharing memory, full-slice <code>.loc</code> assignment, <code>RangeIndex</code>, <code>eval</code>). Use &gt;= 3.1.1.</li>
+</ul>
+<h2 id="upstream-state">Upstream state</h2>
+<ul>
+<li>The default branch of pandas is ahead of 3.1.2; its docs may describe 3.2 features. This guide covers only released 3.1.2.</li>
+<li>Deprecations marked <code>Pandas4Warning</code> become errors or new behaviour in pandas 4.0 (no date announced as of 2026-12-10).</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in pandas/.</footer>
+</body>
+</html>

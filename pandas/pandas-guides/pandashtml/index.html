@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pandas 3.1 guide: migrating from 2.x, and the PyArrow backend</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html" aria-current="page">Index</a><a href="upgrade-workflow.html">Upgrade steps</a><a href="strings.html">Strings</a><a href="copy-on-write.html">Copy-on-Write</a><a href="datetimes.html">Datetimes</a><a href="dtypes-and-indexing.html">Dtypes & indexing</a><a href="groupby-and-reshaping.html">Groupby & reshaping</a><a href="io.html">I/O</a><a href="pyarrow-backend.html">PyArrow backend</a><a href="removed-apis.html">Removed APIs</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="pandas-3-1-guide-migrating-from-2-x-and-the-pyarrow-backend">pandas 3.1 guide: migrating from 2.x, and the PyArrow backend</h1>
+<p>Read this file, then <strong>only</strong> the file(s) your task needs. Versions checked 2026-12-10. Every behaviour marked here was run on pandas 2.3.3 and 3.1.2 side by side (Python 3.13, NumPy 2.5.5, PyArrow 26.0.1).</p>
+<h2 id="target-versions">Target versions</h2>
+<table>
+<thead>
+<tr>
+<th>Package</th>
+<th>Version</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pandas</code></td>
+<td>3.1.2 (PyPI, 2026-11-30; Python &gt;= 3.11)</td>
+</tr>
+<tr>
+<td><code>numpy</code></td>
+<td>&gt;= 2.0.2 required by 3.1 (NumPy 1.x dropped in 3.1)</td>
+</tr>
+<tr>
+<td><code>pyarrow</code></td>
+<td>&gt;= 16.0.0 for 3.1. <strong>Optional</strong>, not installed with pandas: <code>pip install &quot;pandas[pyarrow]&quot;</code> or add <code>pyarrow</code> yourself</td>
+</tr>
+<tr>
+<td><code>python-dateutil</code></td>
+<td>&gt;= 2.9.0</td>
+</tr>
+<tr>
+<td><code>pytz</code></td>
+<td>no longer a dependency (3.0); <code>pandas[timezone]</code> if code still imports it</td>
+</tr>
+</tbody>
+</table>
+<p>Release dates: 2.3.0 2025-06, 2.3.3 2025-09, <strong>3.0.0 2026-01-21</strong>, 3.0.6 last 3.0.x, <strong>3.1.0 2026-10-22</strong>, 3.1.2 2026-11-30.</p>
+<p>Check the project's lock file first. If it pins pandas 2.x, follow it and say so; don't upgrade unasked. Code here that must also run on 2.x says so.</p>
+<h2 id="labels-used-in-this-guide">Labels used in this guide</h2>
+<ul>
+<li><strong>[silent]</strong> runs without error or default-visible warning but gives a different result than on 2.x. These are the dangerous ones.</li>
+<li><strong>[raises]</strong> 2.x warned with <code>FutureWarning</code>; 3.x raises. Loud, easy to find with tests.</li>
+<li><strong>[warns]</strong> still works on 3.1 but emits <code>Pandas4Warning</code> (a <code>DeprecationWarning</code>, <strong>hidden by default</strong> outside <code>__main__</code>); will change in 4.0.</li>
+</ul>
+<h2 id="always">Always</h2>
+<ol>
+<li>Strings are <code>str</code> dtype, not <code>object</code>. Never test <code>dtype == object</code> to find text columns; use <code>pd.api.types.is_string_dtype(s.dtype)</code> (true for <code>object</code> on 2.x and <code>str</code> on 3.x; pass the dtype, not the Series). Missing values in <code>str</code> columns are <code>NaN</code>, never <code>None</code> (<a href="strings.html">strings.md</a>).</li>
+<li>Never assign through two indexers (<code>df[&quot;a&quot;][mask] = v</code>, <code>df.loc[i][&quot;a&quot;] = v</code>, <code>df[&quot;a&quot;].fillna(..., inplace=True)</code>): it <strong>never</strong> updates <code>df</code> in 3.x. Use one <code>df.loc[rows, &quot;a&quot;] = v</code> or reassign the column (<a href="copy-on-write.html">copy-on-write.md</a>).</li>
+<li>A Series/DataFrame you got from another one is an independent copy for writing. Modifying it, or a row from <code>iterrows()</code>, never changes the parent. Write to the object you want changed.</li>
+<li>Datetimes default to microsecond (<code>us</code>) unit. Never convert datetimes with <code>astype(&quot;int64&quot;)</code> and assume nanoseconds; use <code>(s - pd.Timestamp(&quot;1970-01-01&quot;)) // pd.Timedelta(&quot;1s&quot;)</code> or <code>s.dt.as_unit(&quot;ns&quot;).astype(&quot;int64&quot;)</code> (<a href="datetimes.html">datetimes.md</a>).</li>
+<li>Use string names for aggregations: <code>agg(&quot;std&quot;)</code>, <code>agg(&quot;sum&quot;)</code>, never <code>agg(np.std)</code>/<code>agg(np.sum)</code>/<code>agg(max)</code>. NumPy functions now run as NumPy (<code>np.std</code> gives ddof=0) (<a href="groupby-and-reshaping.html">groupby-and-reshaping.md</a>).</li>
+<li>Setting a value of another type into an existing column (<code>s[0] = 1.5</code> into int64, <code>df.loc[0, &quot;c&quot;] = 1</code> into <code>str</code>) raises. Cast the column first, or assign the whole column.</li>
+<li>Reassign instead of <code>inplace=True</code>: <code>df = df.reset_index()</code>. In 3.1 <code>inplace</code> is deprecated on <code>drop</code>, <code>rename</code>, <code>reset_index</code>, <code>set_index</code>, <code>dropna</code>, <code>drop_duplicates</code>, <code>sort_values</code>, <code>sort_index</code>, <code>eval</code>, <code>query</code>.</li>
+<li>Read the pandas warnings in tests: run pytest with <code>-W error::pandas.errors.PandasChangeWarning -W error::pandas.errors.ChainedAssignmentError</code> (<a href="upgrade-workflow.html">upgrade-workflow.md</a>).</li>
+<li>Pass <code>observed=</code> explicitly when grouping by a categorical, and <code>sort=</code> explicitly to <code>concat</code> of <code>DatetimeIndex</code> objects.</li>
+<li>Wrap literal JSON/HTML/XML/Excel data in <code>io.StringIO</code>/<code>io.BytesIO</code> before <code>read_json</code>/<code>read_html</code>/<code>read_xml</code>/<code>read_excel</code>; pass every <code>to_*</code> writer argument after the path by keyword.</li>
+<li>With the PyArrow backend, missing values are <code>pd.NA</code>: comparisons give <code>NA</code>, <code>if x == y:</code> raises, and <code>df[~mask]</code> drops the missing rows. Fill or handle <code>NA</code> before branching (<a href="pyarrow-backend.html">pyarrow-backend.md</a>).</li>
+<li>Before finishing a migration, run the test suite on 3.1 <strong>and</strong> compare key outputs (row counts, dtypes, a few aggregates, written files) against the 2.x run. Silent changes don't fail tests that never looked.</li>
+</ol>
+<h2 id="task-file">Task -&gt; file</h2>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Read</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Planning or doing the 2.x -&gt; 3.1 upgrade: order of steps, flags to try on 2.3, warnings, what to grep for</td>
+<td><a href="upgrade-workflow.html">upgrade-workflow.md</a></td>
+</tr>
+<tr>
+<td>String columns: <code>str</code> dtype, <code>object</code> checks, <code>None</code> vs <code>NaN</code>, <code>astype(str)</code>, <code>.str</code> methods, JSON/dict output</td>
+<td><a href="strings.html">strings.md</a></td>
+</tr>
+<tr>
+<td>Chained assignment, views vs copies, <code>inplace</code>, read-only NumPy arrays, <code>SettingWithCopyWarning</code> removal</td>
+<td><a href="copy-on-write.html">copy-on-write.md</a></td>
+</tr>
+<tr>
+<td>Datetime units (<code>us</code> vs <code>ns</code>), epoch/int conversion, <code>zoneinfo</code> vs <code>pytz</code>, <code>Day</code> offset and DST, frequency aliases (<code>M</code>-&gt;<code>ME</code>, <code>H</code>-&gt;<code>h</code>), parsing</td>
+<td><a href="datetimes.html">datetimes.md</a></td>
+</tr>
+<tr>
+<td>Setting values of another dtype, silent downcasting removed, <code>NaN</code> vs <code>NA</code> in nullable dtypes, <code>Series[int]</code>, <code>.values</code></td>
+<td><a href="dtypes-and-indexing.html">dtypes-and-indexing.md</a></td>
+</tr>
+<tr>
+<td>groupby (<code>observed</code>, NumPy functions, <code>apply</code>, <code>idxmax</code>), <code>value_counts</code>, <code>concat</code>, <code>stack</code>, <code>axis=None</code>, <code>pct_change</code></td>
+<td><a href="groupby-and-reshaping.html">groupby-and-reshaping.md</a></td>
+</tr>
+<tr>
+<td><code>read_csv</code>/<code>read_parquet</code>/<code>read_json</code>/<code>read_sql</code>, removed reader options, writers, JSON output</td>
+<td><a href="io.html">io.md</a></td>
+</tr>
+<tr>
+<td>Moving to PyArrow-backed dtypes: <code>dtype_backend=&quot;pyarrow&quot;</code>, <code>ArrowDtype</code>, the three string dtypes, <code>NA</code> pitfalls, merges, datetimes, interop</td>
+<td><a href="pyarrow-backend.html">pyarrow-backend.md</a></td>
+</tr>
+<tr>
+<td>A removed or renamed API raised <code>AttributeError</code>/<code>TypeError</code> after the upgrade</td>
+<td><a href="removed-apis.html">removed-apis.md</a></td>
+</tr>
+<tr>
+<td>Things not verified, known bugs</td>
+<td><a href="open-questions.html">open-questions.md</a></td>
+</tr>
+</tbody>
+</table>
+<h2 id="the-ten-silent-changes-most-likely-to-bite">The ten silent changes most likely to bite</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Code that still runs</th>
+<th>2.x</th>
+<th>3.1</th>
+<th>File</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>df[&quot;a&quot;][mask] = 0</code>, <code>df[&quot;a&quot;].fillna(0, inplace=True)</code></td>
+<td>updates <code>df</code></td>
+<td><code>df</code> unchanged (warning shown)</td>
+<td><a href="copy-on-write.html">copy-on-write.md</a></td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>s = df[&quot;a&quot;]; s.iloc[0] = 0</code>; <code>for _, row in df.iterrows(): row[&quot;a&quot;] = 0</code></td>
+<td>updates <code>df</code></td>
+<td><code>df</code> unchanged, <strong>no warning</strong></td>
+<td><a href="copy-on-write.html">copy-on-write.md</a></td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>if df[c].dtype == object:</code></td>
+<td>true for text</td>
+<td>false for text (<code>str</code>)</td>
+<td><a href="strings.html">strings.md</a></td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>s.astype(str)</code> with missing values</td>
+<td><code>&quot;nan&quot;</code> / <code>&quot;None&quot;</code> strings</td>
+<td>stays missing (<code>NaN</code>)</td>
+<td><a href="strings.html">strings.md</a></td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>df.where(df.notna(), None)</code>, <code>to_dict()</code> on text</td>
+<td><code>None</code></td>
+<td><code>NaN</code> (and <code>json.dumps</code> writes invalid <code>NaN</code>)</td>
+<td><a href="strings.html">strings.md</a></td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>ts.astype(&quot;int64&quot;)</code>, <code>// 10**9</code></td>
+<td>ns since epoch</td>
+<td><strong>us</strong> since epoch (1000x smaller)</td>
+<td><a href="datetimes.html">datetimes.md</a></td>
+</tr>
+<tr>
+<td>7</td>
+<td><code>agg(np.std)</code>, <code>transform(np.std)</code></td>
+<td>pandas <code>std</code> (ddof=1)</td>
+<td>NumPy <code>std</code> (ddof=0)</td>
+<td><a href="groupby-and-reshaping.html">groupby-and-reshaping.md</a></td>
+</tr>
+<tr>
+<td>8</td>
+<td><code>groupby(categorical)</code></td>
+<td>unobserved categories as rows (with warning)</td>
+<td>dropped (<code>observed=True</code> default)</td>
+<td><a href="groupby-and-reshaping.html">groupby-and-reshaping.md</a></td>
+</tr>
+<tr>
+<td>9</td>
+<td><code>s.replace({&quot;yes&quot;: 1, &quot;no&quot;: 0})</code>, <code>fillna</code>/<code>ffill</code> on object</td>
+<td><code>int64</code></td>
+<td><code>object</code> dtype; <code>select_dtypes(&quot;number&quot;)</code> skips it</td>
+<td><a href="dtypes-and-indexing.html">dtypes-and-indexing.md</a></td>
+</tr>
+<tr>
+<td>10</td>
+<td><code>s[0]</code> on an integer index; <code>s[1:2]</code> on a float index</td>
+<td>sometimes positional</td>
+<td>always label / always positional</td>
+<td><a href="dtypes-and-indexing.html">dtypes-and-indexing.md</a></td>
+</tr>
+</tbody>
+</table>
+</main>
+<footer>Generated from the Markdown sources in pandas/.</footer>
+</body>
+</html>

@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moving to PyArrow-backed dtypes</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="upgrade-workflow.html">Upgrade steps</a><a href="strings.html">Strings</a><a href="copy-on-write.html">Copy-on-Write</a><a href="datetimes.html">Datetimes</a><a href="dtypes-and-indexing.html">Dtypes & indexing</a><a href="groupby-and-reshaping.html">Groupby & reshaping</a><a href="io.html">I/O</a><a href="pyarrow-backend.html" aria-current="page">PyArrow backend</a><a href="removed-apis.html">Removed APIs</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="moving-to-pyarrow-backed-dtypes">Moving to PyArrow-backed dtypes</h1>
+<p>Read when: switching data to PyArrow dtypes (<code>dtype_backend=&quot;pyarrow&quot;</code>, <code>ArrowDtype</code>, <code>&quot;int64[pyarrow]&quot;</code>), or debugging code that behaves differently on PyArrow columns.</p>
+<h2 id="what-pyarrow-backend-means-in-3-1">What &quot;PyArrow backend&quot; means in 3.1</h2>
+<p>Three different things, often confused:</p>
+<table>
+<thead>
+<tr>
+<th>What</th>
+<th>How you get it</th>
+<th>Missing value</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Default <code>str</code> dtype</td>
+<td>automatic for text in 3.x</td>
+<td><code>NaN</code></td>
+<td>PyArrow storage when <code>pyarrow</code> is installed; otherwise Python objects. All other columns stay NumPy</td>
+</tr>
+<tr>
+<td><code>ArrowDtype</code> columns: <code>int64[pyarrow]</code>, <code>double[pyarrow]</code>, <code>bool[pyarrow]</code>, <code>string[pyarrow]</code>/<code>large_string[pyarrow]</code>, <code>timestamp[us][pyarrow]</code>, <code>date32[day][pyarrow]</code>, <code>decimal128(p, s)[pyarrow]</code>, <code>list&lt;...&gt;[pyarrow]</code>, ...</td>
+<td><code>dtype_backend=&quot;pyarrow&quot;</code>, <code>convert_dtypes(dtype_backend=&quot;pyarrow&quot;)</code>, <code>astype(&quot;int64[pyarrow]&quot;)</code>, <code>pd.ArrowDtype(pa.int64())</code></td>
+<td><code>pd.NA</code></td>
+<td>opt-in; what this page is about</td>
+</tr>
+<tr>
+<td><code>&quot;string&quot;</code> / <code>pd.StringDtype(&quot;pyarrow&quot;)</code></td>
+<td><code>dtype=&quot;string&quot;</code>, <code>convert_dtypes()</code></td>
+<td><code>pd.NA</code></td>
+<td>opt-in nullable string; results are NumPy-nullable (<code>boolean</code>, <code>Int64</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>There is <strong>no global option</strong> to make every column PyArrow-backed (<code>pd.options</code> only has <code>mode.string_storage</code> for the <code>&quot;string&quot;</code> dtype). You opt in per reader call or per conversion. <code>pyarrow</code> must be installed (&gt;= 16): <code>pip install &quot;pandas[pyarrow]&quot;</code>.</p>
+<p>The three string dtypes are different dtypes: <code>str</code> != <code>&quot;string&quot;</code> != <code>ArrowDtype(pa.string())</code>, <code>.equals()</code> between them is <code>False</code>, and their <code>.str</code> methods return different result dtypes:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th><code>str</code></th>
+<th><code>&quot;string&quot;</code></th>
+<th><code>string[pyarrow]</code> (<code>ArrowDtype</code>)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>missing value</td>
+<td><code>nan</code></td>
+<td><code>&lt;NA&gt;</code></td>
+<td><code>&lt;NA&gt;</code></td>
+</tr>
+<tr>
+<td><code>.str.contains()</code></td>
+<td><code>bool</code> (missing -&gt; False)</td>
+<td><code>boolean</code></td>
+<td><code>bool[pyarrow]</code></td>
+</tr>
+<tr>
+<td><code>.str.len()</code></td>
+<td><code>float64</code></td>
+<td><code>Int64</code></td>
+<td><code>int32[pyarrow]</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="rules">Rules</h2>
+<ul>
+<li>Opt in at the boundary: <code>pd.read_parquet(p, dtype_backend=&quot;pyarrow&quot;)</code>, <code>pd.read_csv(f, engine=&quot;pyarrow&quot;, dtype_backend=&quot;pyarrow&quot;)</code>, <code>read_json</code>/<code>read_sql</code>/<code>read_excel</code>/<code>to_numeric(..., dtype_backend=&quot;pyarrow&quot;)</code>, or <code>df.convert_dtypes(dtype_backend=&quot;pyarrow&quot;)</code> once after loading.</li>
+<li><strong>Keep datetime columns you index, resample or slice by date as NumPy <code>datetime64</code></strong> (see &quot;Datetimes&quot; below). Use PyArrow for ints/floats/bools with missing values, strings, decimals, lists, structs, dictionaries.</li>
+<li>Missing values are <code>pd.NA</code>: never branch on a value that may be <code>NA</code> (<code>if x &gt; 0:</code> raises); fill or test with <code>pd.isna(x)</code> first.</li>
+<li>Combine masks knowing <code>NA</code> is &quot;unknown&quot;: <code>df[mask]</code> and <code>df[~mask]</code> <strong>both</strong> drop rows where the mask is <code>NA</code>. Decide explicitly: <code>mask.fillna(False)</code> / <code>mask.fillna(True)</code>.</li>
+<li>Keep both sides of a merge/join/concat on the same backend and the same string type; check <code>df.dtypes</code> after merges.</li>
+<li>Hand NumPy-only libraries (scikit-learn, SciPy, matplotlib, numba) explicit arrays: <code>df[cols].to_numpy(dtype=&quot;float64&quot;, na_value=np.nan)</code>.</li>
+<li>After <code>astype</code>/<code>fillna</code>/<code>__setitem__</code> of floats into an <code>int64[pyarrow]</code> column, check the values: non-integral floats are <strong>truncated silently</strong> (bug, see below).</li>
+<li>Verify with <code>df.dtypes</code> after every step of a pipeline the first time; several operations quietly return NumPy dtypes.</li>
+</ul>
+<h2 id="turning-it-on">Turning it on</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">io</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pyarrow</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pa</span>
+
+<span class="n">csv</span> <span class="o">=</span> <span class="s2">"i,f,s,b,d</span><span class="se">\n</span><span class="s2">1,1.5,x,True,2024-01-01</span><span class="se">\n</span><span class="s2">,,,,</span><span class="se">\n</span><span class="s2">3,2.5,z,False,2024-01-03</span><span class="se">\n</span><span class="s2">"</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">io</span><span class="o">.</span><span class="n">StringIO</span><span class="p">(</span><span class="n">csv</span><span class="p">),</span> <span class="n">dtype_backend</span><span class="o">=</span><span class="s2">"pyarrow"</span><span class="p">)</span>
+<span class="c1"># i int64[pyarrow], f double[pyarrow], s string[pyarrow], b bool[pyarrow], d string[pyarrow]</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">io</span><span class="o">.</span><span class="n">StringIO</span><span class="p">(</span><span class="n">csv</span><span class="p">),</span> <span class="n">engine</span><span class="o">=</span><span class="s2">"pyarrow"</span><span class="p">,</span> <span class="n">dtype_backend</span><span class="o">=</span><span class="s2">"pyarrow"</span><span class="p">)</span>
+<span class="c1"># same, but d is date32[day][pyarrow] (PyArrow's CSV reader detects dates); faster on big files</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">io</span><span class="o">.</span><span class="n">StringIO</span><span class="p">(</span><span class="n">csv</span><span class="p">),</span> <span class="n">dtype_backend</span><span class="o">=</span><span class="s2">"pyarrow"</span><span class="p">,</span> <span class="n">parse_dates</span><span class="o">=</span><span class="p">[</span><span class="s2">"d"</span><span class="p">])</span>
+<span class="c1"># d is NumPy datetime64[us] (3.x; it stayed text in 2.3)</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"i"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="s2">"s"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"x"</span><span class="p">,</span> <span class="kc">None</span><span class="p">]})</span><span class="o">.</span><span class="n">convert_dtypes</span><span class="p">(</span><span class="n">dtype_backend</span><span class="o">=</span><span class="s2">"pyarrow"</span><span class="p">)</span>
+<span class="c1"># i int64[pyarrow] (the float NaN column becomes int again), s string[pyarrow]</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64[pyarrow]"</span><span class="p">)</span>
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mf">1.5</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">pd</span><span class="o">.</span><span class="n">ArrowDtype</span><span class="p">(</span><span class="n">pa</span><span class="o">.</span><span class="n">decimal128</span><span class="p">(</span><span class="mi">10</span><span class="p">,</span> <span class="mi">2</span><span class="p">)))</span>
+<span class="n">t</span> <span class="o">=</span> <span class="n">pa</span><span class="o">.</span><span class="n">table</span><span class="p">({</span><span class="s2">"s"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"a"</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="s2">"i"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span><span class="p">]})</span>
+<span class="n">t</span><span class="o">.</span><span class="n">to_pandas</span><span class="p">(</span><span class="n">types_mapper</span><span class="o">=</span><span class="n">pd</span><span class="o">.</span><span class="n">ArrowDtype</span><span class="p">)</span>   <span class="c1"># all ArrowDtype; pd.DataFrame.from_arrow(t) gives default (NumPy/str) dtypes</span></code></pre></figure>
+<p><code>engine=&quot;pyarrow&quot;</code> does not support every <code>read_csv</code> option (<code>nrows</code>, <code>skipfooter</code>, ... raise <code>ValueError: The 'nrows' option is not supported with the 'pyarrow' engine</code>). <code>engine=&quot;pyarrow&quot;</code> <strong>without</strong> <code>dtype_backend</code> returns NumPy/<code>str</code> dtypes. <code>read_parquet(dtype_backend=&quot;pyarrow&quot;)</code> gives <code>large_string[pyarrow]</code> text columns in 3.x (2.3: <code>string[pyarrow]</code>), which matters for merges (below). <code>dtype=&quot;category&quot;</code> with <code>dtype_backend=&quot;pyarrow&quot;</code> and the C engine still gives NumPy <code>category</code>.</p>
+<h2 id="na-semantics-what-silently-differs-from-numpy-columns"><code>NA</code> semantics: what silently differs from NumPy columns</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"x"</span><span class="p">:</span> <span class="n">pd</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64[pyarrow]"</span><span class="p">)})</span>
+<span class="n">m</span> <span class="o">=</span> <span class="n">df</span><span class="o">.</span><span class="n">x</span> <span class="o">&gt;</span> <span class="mi">1</span>                      <span class="c1"># bool[pyarrow]: [False, &lt;NA&gt;, True]</span>
+<span class="n">df</span><span class="p">[</span><span class="n">m</span><span class="p">]</span><span class="o">.</span><span class="n">x</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>                  <span class="c1"># [3]</span>
+<span class="n">df</span><span class="p">[</span><span class="o">~</span><span class="n">m</span><span class="p">]</span><span class="o">.</span><span class="n">x</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>                 <span class="c1"># [1]          &lt;- the NA row is in neither half</span>
+<span class="n">df</span><span class="p">[</span><span class="o">~</span><span class="n">m</span><span class="o">.</span><span class="n">fillna</span><span class="p">(</span><span class="kc">False</span><span class="p">)]</span><span class="o">.</span><span class="n">x</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>   <span class="c1"># [1, &lt;NA&gt;]    &lt;- explicit</span>
+
+<span class="n">np_df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"x"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span> <span class="mi">3</span><span class="p">]})</span>   <span class="c1"># NumPy float for comparison</span>
+<span class="n">np_df</span><span class="p">[</span><span class="o">~</span><span class="p">(</span><span class="n">np_df</span><span class="o">.</span><span class="n">x</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">)]</span><span class="o">.</span><span class="n">x</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>  <span class="c1"># [1.0, nan]  (NaN &gt; 1 is False, so ~ is True)</span></code></pre></figure>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>NumPy <code>float64</code> with <code>NaN</code></th>
+<th><code>[pyarrow]</code> with <code>NA</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>s &gt; 1</code> at a missing value</td>
+<td><code>False</code></td>
+<td><code>&lt;NA&gt;</code></td>
+</tr>
+<tr>
+<td><code>df[~mask]</code></td>
+<td>includes missing rows</td>
+<td><strong>drops</strong> them <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s == None</code>, <code>s == np.nan</code></td>
+<td>all <code>False</code></td>
+<td>all <code>&lt;NA&gt;</code></td>
+</tr>
+<tr>
+<td><code>if s.iloc[i] &gt; 0:</code> / <code>bool(x)</code> on a missing value</td>
+<td><code>False</code></td>
+<td><code>TypeError: boolean value of NA is ambiguous</code></td>
+</tr>
+<tr>
+<td><code>np.where(s &gt; 1, a, b)</code> with missing</td>
+<td>works</td>
+<td><code>TypeError</code></td>
+</tr>
+<tr>
+<td><code>np.select([s &gt; 2], ...)</code></td>
+<td>works</td>
+<td><code>TypeError: invalid entry 0 in condlist</code></td>
+</tr>
+<tr>
+<td><code>[x &gt; 0 for x in s]</code></td>
+<td>works</td>
+<td><code>TypeError</code> at the missing element</td>
+</tr>
+<tr>
+<td><code>s.sum()</code> / <code>s.mean()</code> all missing</td>
+<td><code>0.0</code> / <code>nan</code></td>
+<td><code>0</code> / <code>&lt;NA&gt;</code></td>
+</tr>
+<tr>
+<td><code>s.all(skipna=False)</code> with missing</td>
+<td><code>True</code></td>
+<td><code>&lt;NA&gt;</code></td>
+</tr>
+<tr>
+<td><code>int</code> column with a missing value</td>
+<td>becomes <code>float64</code></td>
+<td>stays <code>int64[pyarrow]</code></td>
+</tr>
+<tr>
+<td><code>s.isin([np.nan])</code> / <code>s.isin([pd.NA])</code></td>
+<td><code>True</code> for NaN</td>
+<td><code>False</code> / <code>True</code></td>
+</tr>
+<tr>
+<td>element type <code>s.iloc[0]</code>, <code>s.tolist()</code></td>
+<td><code>np.float64</code></td>
+<td>Python <code>int</code> / <code>NA</code></td>
+</tr>
+<tr>
+<td><code>0.0 / 0</code></td>
+<td><code>NaN</code></td>
+<td><code>&lt;NA&gt;</code> (3.0+; was <code>NaN</code> in 2.x)</td>
+</tr>
+<tr>
+<td><code>s.to_numpy()</code> numeric with missing</td>
+<td>float ndarray</td>
+<td><code>float64</code> with <code>nan</code></td>
+</tr>
+<tr>
+<td><code>df.to_numpy()</code> mixed PyArrow columns</td>
+<td><code>float64</code></td>
+<td><code>object</code> (pass <code>dtype=&quot;float64&quot;, na_value=np.nan</code>)</td>
+</tr>
+<tr>
+<td><code>to_dict()</code> / <code>to_json()</code> missing</td>
+<td><code>nan</code> / <code>null</code></td>
+<td><code>None</code> / <code>null</code> (<code>json.dumps</code> gives valid <code>null</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>Safe idioms:</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64[pyarrow]"</span><span class="p">)</span>
+<span class="n">labels</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">((</span><span class="n">s</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">fillna</span><span class="p">(</span><span class="kc">False</span><span class="p">),</span> <span class="s2">"big"</span><span class="p">,</span> <span class="s2">"small"</span><span class="p">)</span>      <span class="c1"># decide what NA means</span>
+<span class="n">labels</span> <span class="o">=</span> <span class="p">(</span><span class="n">s</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">map</span><span class="p">({</span><span class="kc">True</span><span class="p">:</span> <span class="s2">"big"</span><span class="p">,</span> <span class="kc">False</span><span class="p">:</span> <span class="s2">"small"</span><span class="p">})</span>            <span class="c1"># NA stays NA (object result)</span>
+<span class="n">X</span> <span class="o">=</span> <span class="n">s</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">,</span> <span class="n">na_value</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span>               <span class="c1"># for NumPy/sklearn</span>
+<span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">s</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">pd</span><span class="o">.</span><span class="n">isna</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
+        <span class="k">continue</span>
+    <span class="o">...</span></code></pre></figure>
+<h2 id="silent-truncation-into-int64-pyarrow-bug-in-3-1-2-and-2-3-3">Silent truncation into <code>int64[pyarrow]</code> (bug in 3.1.2 and 2.3.3)</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64[pyarrow]"</span><span class="p">)</span>
+<span class="n">s</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="mf">2.7</span>                     <span class="c1"># no error, no warning</span>
+<span class="n">s</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>                     <span class="c1"># [2, 2]   &lt;- 2.7 truncated to 2</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64[pyarrow]"</span><span class="p">)</span><span class="o">.</span><span class="n">fillna</span><span class="p">(</span><span class="mf">2.7</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>   <span class="c1"># [1, 2]</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"Int64"</span><span class="p">)</span>   <span class="c1"># NumPy-nullable raises TypeError for the same s[0] = 2.7</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mf">2.7</span><span class="p">])</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"int64[pyarrow]"</span><span class="p">)</span>   <span class="c1"># raises ArrowInvalid (astype is safe)</span></code></pre></figure>
+<p>Cast the column to <code>double[pyarrow]</code> before writing non-integral values.</p>
+<h2 id="mixing-pyarrow-and-numpy-str-columns">Mixing PyArrow and NumPy/<code>str</code> columns</h2>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>merge <code>int64[pyarrow]</code> key with NumPy <code>int64</code> key</td>
+<td>matches; key <code>int64[pyarrow]</code></td>
+</tr>
+<tr>
+<td>merge <code>string[pyarrow]</code> key with <code>str</code> key, or <code>large_string[pyarrow]</code> with <code>string[pyarrow]</code></td>
+<td>matches, but the key column becomes <strong><code>object</code></strong> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td>merge NumPy <code>datetime64</code> key with <code>timestamp[...][pyarrow]</code> key</td>
+<td><code>ValueError: You are trying to merge on datetime64[us] and timestamp[us][pyarrow]</code></td>
+</tr>
+<tr>
+<td><code>concat</code> of <code>int64[pyarrow]</code> with NumPy <code>int64</code>/<code>float64</code></td>
+<td>PyArrow dtype</td>
+</tr>
+<tr>
+<td><code>concat</code> / <code>+</code> of <code>large_string[pyarrow]</code> and <code>string[pyarrow]</code></td>
+<td><code>+</code> keeps <code>large_string</code>; <code>concat</code> gives <strong><code>object</code></strong></td>
+</tr>
+<tr>
+<td><code>df[&quot;b&quot;] = df[&quot;a&quot;] * 1.5</code></td>
+<td>stays PyArrow</td>
+</tr>
+<tr>
+<td><code>df[&quot;c&quot;] = np.arange(n)</code>, <code>.rolling(...).mean()</code>, <code>.corr()</code>, <code>pd.crosstab</code></td>
+<td>NumPy <code>int64</code>/<code>float64</code></td>
+</tr>
+<tr>
+<td><code>s.map(f)</code> / <code>s.apply(f)</code></td>
+<td>PyArrow (3.1; 2.3 returned NumPy)</td>
+</tr>
+<tr>
+<td><code>groupby(...).sum()</code>, <code>value_counts()</code>, <code>describe()</code>, <code>pivot</code>, <code>shift</code>, <code>cumsum</code>, <code>interpolate</code></td>
+<td>PyArrow</td>
+</tr>
+<tr>
+<td><code>pd.to_datetime(string[pyarrow] col)</code></td>
+<td>NumPy <code>datetime64[us]</code></td>
+</tr>
+<tr>
+<td><code>s.astype(str)</code></td>
+<td><code>str</code> (NaN for missing)</td>
+</tr>
+</tbody>
+</table>
+<p>Normalise string keys before joining: <code>df[&quot;k&quot;] = df[&quot;k&quot;].astype(pd.ArrowDtype(pa.string()))</code> on both sides (or <code>.astype(&quot;str&quot;)</code> on both).</p>
+<h2 id="datetimes">Datetimes</h2>
+<ul>
+<li><code>timestamp[us][pyarrow]</code> columns support <code>.dt</code> accessors, arithmetic (<code>duration[us][pyarrow]</code>), <code>tz_convert</code>, <code>resample</code> and <code>groupby</code>.</li>
+<li>But <code>set_index</code> on such a column gives a plain <code>Index</code>, <strong>not</strong> a <code>DatetimeIndex</code>: <code>df.loc[&quot;2024-01&quot;]</code> (partial-string selection) raises <code>KeyError</code>, and <code>asfreq</code>/<code>between_time</code>/<code>tz_localize</code> on the index don't work. Convert: <code>df.index = pd.DatetimeIndex(df.index)</code>, or keep the column as <code>datetime64[us]</code> (<code>.astype(&quot;datetime64[us]&quot;)</code>).</li>
+<li><code>date32[day][pyarrow]</code> (from <code>engine=&quot;pyarrow&quot;</code> or <code>.dt.date</code>) can't be compared with a <code>Timestamp</code> or a string (<code>TypeError: Invalid comparison between dtype=date32[day][pyarrow] and Timestamp</code>); compare with <code>datetime.date</code> objects or convert with <code>pd.to_datetime</code>.</li>
+<li><code>convert_dtypes(dtype_backend=&quot;pyarrow&quot;)</code> turns <code>datetime64</code> columns into <code>timestamp[...][pyarrow]</code>. Restore the ones you need as NumPy:</li>
+</ul>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">to_arrow_keep_datetimes</span><span class="p">(</span><span class="n">df</span><span class="p">:</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""PyArrow dtypes for everything except datetime64 columns (kept as NumPy for indexing/resampling)."""</span>
+    <span class="n">dt_cols</span> <span class="o">=</span> <span class="p">[</span><span class="n">c</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">df</span><span class="o">.</span><span class="n">columns</span> <span class="k">if</span> <span class="n">pd</span><span class="o">.</span><span class="n">api</span><span class="o">.</span><span class="n">types</span><span class="o">.</span><span class="n">is_datetime64_any_dtype</span><span class="p">(</span><span class="n">df</span><span class="p">[</span><span class="n">c</span><span class="p">]</span><span class="o">.</span><span class="n">dtype</span><span class="p">)]</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="n">df</span><span class="o">.</span><span class="n">convert_dtypes</span><span class="p">(</span><span class="n">dtype_backend</span><span class="o">=</span><span class="s2">"pyarrow"</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">dt_cols</span><span class="p">:</span>
+        <span class="n">out</span><span class="p">[</span><span class="n">c</span><span class="p">]</span> <span class="o">=</span> <span class="n">df</span><span class="p">[</span><span class="n">c</span><span class="p">]</span>
+    <span class="k">return</span> <span class="n">out</span></code></pre></figure>
+<h2 id="type-checks">Type checks</h2>
+<p><code>pd.api.types.is_numeric_dtype</code>, <code>is_integer_dtype</code>, <code>is_bool_dtype</code>, <code>is_string_dtype</code>, <code>is_datetime64_any_dtype</code> all return <code>True</code> for the matching PyArrow types, and <code>select_dtypes(include=&quot;number&quot; / &quot;datetime&quot; / &quot;string&quot;)</code> selects them. Exact comparisons don't: <code>df.i.dtype == &quot;int64&quot;</code> and <code>== np.int64</code> are <code>False</code> for <code>int64[pyarrow]</code>; compare with <code>&quot;int64[pyarrow]&quot;</code> or use <code>dtype.pyarrow_dtype</code> / <code>dtype.numpy_dtype</code>.</p>
+<h2 id="performance-notes">Performance notes</h2>
+<ul>
+<li>Text, group-by on strings, and I/O are faster and smaller with PyArrow; 3.1 runs groupby <code>min</code>/<code>max</code>/<code>sum</code> on PyArrow decimal, date and string columns natively.</li>
+<li>Row-wise Python (<code>apply(axis=1)</code>, loops) is not faster and may be slower (values are converted to Python objects).</li>
+<li>Operations without a PyArrow kernel fall back to NumPy/Python internally and may emit <code>PerformanceWarning</code>; <code>pd.set_option(&quot;mode.performance_warnings&quot;, False)</code> hides them.</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in pandas/.</footer>
+</body>
+</html>

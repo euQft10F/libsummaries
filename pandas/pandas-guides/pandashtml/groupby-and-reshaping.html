@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>groupby, aggregation and reshaping</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="upgrade-workflow.html">Upgrade steps</a><a href="strings.html">Strings</a><a href="copy-on-write.html">Copy-on-Write</a><a href="datetimes.html">Datetimes</a><a href="dtypes-and-indexing.html">Dtypes & indexing</a><a href="groupby-and-reshaping.html" aria-current="page">Groupby & reshaping</a><a href="io.html">I/O</a><a href="pyarrow-backend.html">PyArrow backend</a><a href="removed-apis.html">Removed APIs</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="groupby-aggregation-and-reshaping">groupby, aggregation and reshaping</h1>
+<p>Read when: code uses <code>groupby</code>/<code>resample</code>/<code>pivot_table</code>/<code>agg</code>/<code>transform</code>/<code>apply</code>, <code>value_counts</code>, <code>concat</code>, <code>stack</code>, reductions with <code>axis=None</code>, or <code>pct_change</code>.</p>
+<h2 id="numpy-and-builtin-functions-are-no-longer-swapped-for-pandas-methods-silent">NumPy and builtin functions are no longer swapped for pandas methods <strong>[silent]</strong></h2>
+<p>2.x replaced <code>np.sum</code>, <code>np.mean</code>, <code>np.std</code>, <code>np.var</code>, <code>max</code>, <code>min</code>, ... passed to <code>agg</code>/<code>transform</code>/<code>apply</code> with the pandas method. 3.x calls the function you pass. Most give the same number, but <strong><code>np.std</code> and <code>np.var</code> use <code>ddof=0</code></strong> while pandas uses <code>ddof=1</code>:</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"k"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"a"</span><span class="p">,</span> <span class="s2">"a"</span><span class="p">,</span> <span class="s2">"a"</span><span class="p">],</span> <span class="s2">"v"</span><span class="p">:</span> <span class="p">[</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">,</span> <span class="mf">3.0</span><span class="p">]})</span>
+<span class="n">df</span><span class="o">.</span><span class="n">groupby</span><span class="p">(</span><span class="s2">"k"</span><span class="p">)</span><span class="o">.</span><span class="n">v</span><span class="o">.</span><span class="n">agg</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">std</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>      <span class="c1"># 2.3: [1.0]   3.1: [0.816...]</span>
+<span class="n">df</span><span class="o">.</span><span class="n">groupby</span><span class="p">(</span><span class="s2">"k"</span><span class="p">)</span><span class="o">.</span><span class="n">v</span><span class="o">.</span><span class="n">transform</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">std</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>
+<span class="n">df</span><span class="p">[[</span><span class="s2">"v"</span><span class="p">]]</span><span class="o">.</span><span class="n">agg</span><span class="p">([</span><span class="s2">"std"</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">std</span><span class="p">])</span><span class="o">.</span><span class="n">v</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>    <span class="c1"># 3.1: [1.0, 0.816...]</span>
+<span class="n">df</span><span class="o">.</span><span class="n">set_index</span><span class="p">(</span><span class="n">pd</span><span class="o">.</span><span class="n">date_range</span><span class="p">(</span><span class="s2">"2024"</span><span class="p">,</span> <span class="n">periods</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">freq</span><span class="o">=</span><span class="s2">"h"</span><span class="p">))</span><span class="o">.</span><span class="n">v</span><span class="o">.</span><span class="n">resample</span><span class="p">(</span><span class="s2">"D"</span><span class="p">)</span><span class="o">.</span><span class="n">agg</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">std</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>  <span class="c1"># same change</span>
+
+<span class="n">df</span><span class="o">.</span><span class="n">groupby</span><span class="p">(</span><span class="s2">"k"</span><span class="p">)</span><span class="o">.</span><span class="n">v</span><span class="o">.</span><span class="n">agg</span><span class="p">(</span><span class="s2">"std"</span><span class="p">)</span>                <span class="c1"># fix: string name, same on every version</span></code></pre></figure>
+<p>Also slower: a Python-level NumPy call per group instead of the vectorised groupby kernel. Use strings: <code>&quot;sum&quot;</code>, <code>&quot;mean&quot;</code>, <code>&quot;median&quot;</code>, <code>&quot;std&quot;</code>, <code>&quot;var&quot;</code>, <code>&quot;min&quot;</code>, <code>&quot;max&quot;</code>, <code>&quot;count&quot;</code>, <code>&quot;nunique&quot;</code>, <code>&quot;first&quot;</code>, <code>&quot;last&quot;</code>. <code>rolling(...).apply(np.std)</code> always called NumPy (unchanged).</p>
+<h2 id="observed-true-is-the-default-for-categorical-groupers-silent"><code>observed=True</code> is the default for categorical groupers <strong>[silent]</strong></h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"k"</span><span class="p">:</span> <span class="n">pd</span><span class="o">.</span><span class="n">Categorical</span><span class="p">([</span><span class="s2">"a"</span><span class="p">,</span> <span class="s2">"a"</span><span class="p">],</span> <span class="n">categories</span><span class="o">=</span><span class="p">[</span><span class="s2">"a"</span><span class="p">,</span> <span class="s2">"b"</span><span class="p">]),</span> <span class="s2">"v"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">]})</span>
+<span class="n">df</span><span class="o">.</span><span class="n">groupby</span><span class="p">(</span><span class="s2">"k"</span><span class="p">)</span><span class="o">.</span><span class="n">v</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()</span>          <span class="c1"># 2.3: {'a': 3, 'b': 0} (+FutureWarning)   3.1: {'a': 3}</span>
+<span class="n">df</span><span class="o">.</span><span class="n">pivot_table</span><span class="p">(</span><span class="n">index</span><span class="o">=</span><span class="s2">"k"</span><span class="p">,</span> <span class="n">values</span><span class="o">=</span><span class="s2">"v"</span><span class="p">,</span> <span class="n">aggfunc</span><span class="o">=</span><span class="s2">"sum"</span><span class="p">)</span>   <span class="c1"># 'b' row dropped too</span>
+<span class="n">df</span><span class="o">.</span><span class="n">groupby</span><span class="p">(</span><span class="s2">"k"</span><span class="p">,</span> <span class="n">observed</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span><span class="o">.</span><span class="n">v</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>     <span class="c1"># old result</span></code></pre></figure>
+<p>Reports that must list every category (zero rows) need <code>observed=False</code>. With <code>observed=False</code> 3.x also fixed values for unobserved groups: <code>prod</code> -&gt; 1, <code>all</code> -&gt; <code>True</code>, <code>any</code> -&gt; <code>False</code> (were NA), multi-key <code>apply</code> passes empty groups (0 instead of NaN), and <code>.groups</code> includes unobserved groups.</p>
+<h2 id="groupby-apply-excludes-the-grouping-columns-silent"><code>groupby(...).apply</code> excludes the grouping columns <strong>[silent]</strong></h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"k"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"a"</span><span class="p">,</span> <span class="s2">"b"</span><span class="p">],</span> <span class="s2">"v"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">]})</span>
+<span class="n">df</span><span class="o">.</span><span class="n">groupby</span><span class="p">(</span><span class="s2">"k"</span><span class="p">)</span><span class="o">.</span><span class="n">apply</span><span class="p">(</span><span class="k">lambda</span> <span class="n">g</span><span class="p">:</span> <span class="n">g</span><span class="o">.</span><span class="n">columns</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>   <span class="c1"># 2.3: ['k', 'v'] (+warning)   3.1: ['v']</span></code></pre></figure>
+<p>Functions that read <code>g[&quot;k&quot;]</code> inside <code>apply</code> now get <code>KeyError</code>. Use <code>g.name</code> for the key value, or select the columns explicitly: <code>df.groupby(&quot;k&quot;)[[&quot;k&quot;, &quot;v&quot;]].apply(f)</code> passes <code>k</code> again. Grouping by <code>df[&quot;k&quot;]</code> instead of <code>&quot;k&quot;</code> does not help, and <code>include_groups=True</code> raises <code>ValueError</code>. Prefer <code>agg</code>/<code>transform</code> over <code>apply</code>.</p>
+<h2 id="other-groupby-changes">Other groupby changes</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>groupby(...).idxmax()</code> / <code>idxmin()</code> with an all-NaN group</td>
+<td>NaN</td>
+<td><code>ValueError</code> <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>s.idxmax(skipna=False)</code> / <code>argmax</code> with NaN</td>
+<td>NaN + warning</td>
+<td><code>ValueError</code> <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>df.groupby(pd.Series(..., name=&quot;key&quot;), as_index=False).sum()</code> (grouper not a column)</td>
+<td>key dropped</td>
+<td><code>key</code> column included <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>groupby([&quot;k&quot;]).groups</code> keys</td>
+<td>scalars</td>
+<td>scalars + <code>Pandas4Warning</code> (tuples in 4.0) <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td><code>for key, g in df.groupby([&quot;k&quot;])</code></td>
+<td><code>('a',)</code> tuples</td>
+<td><code>('a',)</code> (unchanged since 2.0)</td>
+</tr>
+<tr>
+<td><code>SeriesGroupBy.agg({&quot;name&quot;: func})</code></td>
+<td>renamed output</td>
+<td><code>SpecificationError</code> (use named aggregation) <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>groupby(..., axis=1)</code>, <code>.grouper</code>, <code>.fillna</code>, <code>.dtypes</code></td>
+<td>warnings</td>
+<td>removed</td>
+</tr>
+<tr>
+<td><code>DataFrameGroupBy.sum/mean</code> on float with sorted keys</td>
+<td>Kahan sum</td>
+<td>last digits may differ (3.1, faster algorithm)</td>
+</tr>
+<tr>
+<td><code>agg(func)</code> where <code>func</code> returns a 1-element Series</td>
+<td>unpacked to scalar</td>
+<td>unpacked + <code>Pandas4Warning</code> (3.1) <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td><code>groupby(...).sum/mean/min/max/std/var/...</code></td>
+<td>no <code>skipna</code></td>
+<td>accept <code>skipna=</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="value-counts-sort-false-keeps-input-order-silent"><code>value_counts(sort=False)</code> keeps input order <strong>[silent]</strong></h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"a"</span><span class="p">:</span> <span class="p">[</span><span class="mi">2</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">1</span><span class="p">],</span> <span class="s2">"b"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">]})</span>
+<span class="n">df</span><span class="o">.</span><span class="n">value_counts</span><span class="p">(</span><span class="n">sort</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span><span class="o">.</span><span class="n">index</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>   <span class="c1"># 2.3: [(1, 3), (2, 1)]  (sorted by label)   3.1: [(2, 1), (1, 3)]</span></code></pre></figure>
+<p><code>Series.value_counts(sort=False)</code> already kept input order. With <code>groupby(...).value_counts(sort=False)</code>, non-grouping columns keep input order within each group. Add <code>.sort_index()</code> if you need label order.</p>
+<h2 id="concat"><code>concat</code></h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pd.concat([df1, df2], axis=1, sort=False)</code>, all <code>DatetimeIndex</code></td>
+<td><strong>sorted</strong> anyway</td>
+<td>not sorted (respects <code>sort=False</code>) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td>same, no <code>sort=</code> argument</td>
+<td>sorted</td>
+<td>sorted + <code>Pandas4Warning</code> (will stop sorting) <strong>[warns]</strong>: pass <code>sort=True</code></td>
+</tr>
+<tr>
+<td><code>pd.concat([...], keys=k)</code> with <code>len(keys) != len(objs)</code></td>
+<td>truncates</td>
+<td><code>ValueError</code></td>
+</tr>
+<tr>
+<td><code>ignore_index=True</code> with <code>keys=</code></td>
+<td>keys ignored</td>
+<td><code>ValueError</code></td>
+</tr>
+<tr>
+<td>empty or all-NA frames in the list</td>
+<td>ignored when picking the result dtype</td>
+<td>count (result may become <code>object</code>/<code>float</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>New in 3.1: <code>pd.concat(..., union_categories=True)</code> keeps <code>category</code> dtype when categories differ.</p>
+<h2 id="reshaping-and-reductions">Reshaping and reductions</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>df.stack()</code></td>
+<td>drops NaN rows (<code>dropna=True</code>)</td>
+<td>keeps them (<code>future_stack=True</code> is the only behaviour; <code>dropna</code>/<code>sort</code> args not allowed) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>np.sum(df)</code>, <code>df.sum(axis=None)</code> (also <code>prod</code>, <code>std</code>, <code>var</code>, <code>sem</code>)</td>
+<td>per-column Series</td>
+<td><strong>scalar</strong> over both axes <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s.pct_change()</code> with NaN gaps</td>
+<td>forward-fills first (+warning)</td>
+<td>no fill: NaN around gaps <strong>[silent]</strong>; to keep old: <code>s.ffill().pct_change()</code></td>
+</tr>
+<tr>
+<td><code>s.agg(lambda x: x * 2)</code></td>
+<td>elementwise via <code>apply</code> (+warning)</td>
+<td>still elementwise (Series.agg falls back)</td>
+</tr>
+<tr>
+<td><code>df.applymap(f)</code></td>
+<td>warning</td>
+<td><code>AttributeError</code>: use <code>df.map(f)</code></td>
+</tr>
+<tr>
+<td><code>Series.replace(1)</code> without <code>value</code></td>
+<td>pad-fill (+warning)</td>
+<td><code>ValueError</code></td>
+</tr>
+<tr>
+<td><code>df.interpolate(method=&quot;pad&quot;)</code>, interpolate on <code>object</code></td>
+<td>warning</td>
+<td><code>ValueError</code>/<code>TypeError</code>: use <code>ffill()</code></td>
+</tr>
+<tr>
+<td><code>rolling(...).quantile(quantile=0.5)</code></td>
+<td>warning</td>
+<td><code>TypeError</code>: <code>q=0.5</code></td>
+</tr>
+<tr>
+<td><code>df.join(..., lsuffix=, rsuffix=)</code></td>
+<td>ok</td>
+<td><code>Pandas4Warning</code> (3.1): <code>suffixes=(&quot;_l&quot;, &quot;_r&quot;)</code> <strong>[warns]</strong></td>
+</tr>
+<tr>
+<td><code>merge(..., how=&quot;left_anti&quot;)</code> / <code>&quot;right_anti&quot;</code></td>
+<td><code>ValueError</code></td>
+<td>new anti-joins</td>
+</tr>
+<tr>
+<td><code>Index.join</code>/<code>merge(how=&quot;left&quot;)</code> on keys of different dtypes</td>
+<td>common dtype (often <code>object</code>)</td>
+<td>keeps the left index dtype (3.1)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="new-conveniences-3-0-3-1">New conveniences (3.0/3.1)</h2>
+<ul>
+<li><code>pd.col(&quot;a&quot;)</code> expressions instead of lambdas: <code>df.assign(c=pd.col(&quot;a&quot;) + pd.col(&quot;b&quot;))</code>, <code>df.loc[pd.col(&quot;a&quot;) &gt; 1]</code>.</li>
+<li><code>df.select(&quot;a&quot;, &quot;b&quot;, c=pd.col(&quot;a&quot;) * 2)</code> (3.1): select and compute columns.</li>
+<li><code>df.filter(cond=mask)</code> / <code>df.filter(pd.col(&quot;a&quot;) &gt; 1)</code> (3.1): boolean filtering in chains.</li>
+<li><code>groupby(...).transform</code> accepts lists/dicts and <code>pd.NamedFunc</code> (3.1).</li>
+</ul>
+</main>
+<footer>Generated from the Markdown sources in pandas/.</footer>
+</body>
+</html>

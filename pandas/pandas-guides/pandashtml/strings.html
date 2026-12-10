@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strings: the default str dtype</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav><a href="index.html">Index</a><a href="upgrade-workflow.html">Upgrade steps</a><a href="strings.html" aria-current="page">Strings</a><a href="copy-on-write.html">Copy-on-Write</a><a href="datetimes.html">Datetimes</a><a href="dtypes-and-indexing.html">Dtypes & indexing</a><a href="groupby-and-reshaping.html">Groupby & reshaping</a><a href="io.html">I/O</a><a href="pyarrow-backend.html">PyArrow backend</a><a href="removed-apis.html">Removed APIs</a><a href="print-all.html">All in one</a><button type="button" onclick="window.print()">Print</button></nav>
+<main>
+<h1 id="strings-the-default-str-dtype">Strings: the default <code>str</code> dtype</h1>
+<p>Read when: code touches text columns, checks dtypes, compares with <code>None</code>, calls <code>astype(str)</code>, uses <code>.str</code> methods, or serialises text columns (dict/JSON/SQL).</p>
+<h2 id="what-changed-3-0">What changed (3.0)</h2>
+<ul>
+<li>Text inferred anywhere (constructors, <code>read_csv</code>, <code>read_parquet</code>, <code>read_sql</code>, <code>json_normalize</code>, <code>apply</code>/<code>map</code> returning strings, <code>astype(str)</code>, index and column labels) gets dtype <strong><code>str</code></strong> instead of <code>object</code>.</li>
+<li><code>str</code> is <code>pd.StringDtype(na_value=np.nan)</code>: PyArrow storage if <code>pyarrow</code> is installed (<code>dtype.storage == &quot;pyarrow&quot;</code>), else Python storage. Same behaviour, different speed and memory (100k short strings: 5.5 MB as <code>object</code>, 1.4 MB as <code>str</code> with PyArrow).</li>
+<li>It holds only strings and missing values. The missing value is always <code>NaN</code> (<code>float</code>), whatever you put in (<code>None</code>, <code>pd.NA</code>, <code>np.nan</code>).</li>
+<li>Mixed columns (<code>[&quot;a&quot;, 1]</code>), bytes, and columns with no inferrable values stay <code>object</code>. <code>pd.Series([])</code> is still <code>object</code>.</li>
+<li>Not to be confused with the opt-in <code>&quot;string&quot;</code> dtype (<code>pd.StringDtype()</code>, missing value <code>pd.NA</code>) and <code>pd.ArrowDtype(pa.string())</code>: see <a href="pyarrow-backend.html">pyarrow-backend.md</a>.</li>
+</ul>
+<h2 id="rules">Rules</h2>
+<ul>
+<li>Detect text columns with <code>pd.api.types.is_string_dtype(col.dtype)</code> or <code>col.dtype == &quot;str&quot;</code> (3.x only). <code>col.dtype == object</code> is <strong>false</strong> for text in 3.x.</li>
+<li>Select them with <code>df.select_dtypes(include=[&quot;object&quot;, &quot;string&quot;])</code> (both versions) or <code>include=&quot;str&quot;</code> (3.x only; raises <code>TypeError</code> on 2.x).</li>
+<li>Test for missing with <code>pd.isna(x)</code> / <code>s.isna()</code>, never <code>x is None</code> or <code>x == np.nan</code>.</li>
+<li>Use <code>s.map(str)</code> if you really want <code>&quot;nan&quot;</code> strings; <code>s.astype(str)</code> now keeps missing values missing.</li>
+<li>Need Python objects (<code>None</code>, mixed types, dicts) in a column? Make it <code>object</code> explicitly first: <code>s = s.astype(object)</code>.</li>
+<li>Turning results into JSON/dicts for an API: use <code>df.to_json()</code> (writes <code>null</code>), or convert missing to <code>None</code> on an <code>object</code> copy (see &quot;Getting <code>None</code> back&quot;).</li>
+</ul>
+<h2 id="silent-changes">Silent changes</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>s.dtype == object</code>, <code>s.dtype == &quot;O&quot;</code>, <code>is_object_dtype(s)</code></td>
+<td><code>True</code></td>
+<td><code>False</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>df.dtypes == object</code> loops to find text columns</td>
+<td>finds them</td>
+<td>finds nothing (or only mixed columns) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>pd.Series([1.5, np.nan]).astype(str)</code></td>
+<td><code>['1.5', 'nan']</code></td>
+<td><code>['1.5', nan]</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>pd.Series([&quot;a&quot;, None], dtype=object).astype(str)</code></td>
+<td><code>['a', 'None']</code></td>
+<td><code>['a', nan]</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>(s.astype(str) == &quot;nan&quot;).sum()</code></td>
+<td>counts missing</td>
+<td>0 <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>pd.Series([&quot;a&quot;, None])[1] is None</code></td>
+<td><code>True</code></td>
+<td><code>False</code> (it is <code>nan</code>) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>[x is None for x in s]</code>, <code>s.tolist()</code></td>
+<td><code>None</code> in output</td>
+<td><code>nan</code> in output <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s.isin([np.nan])</code></td>
+<td><code>False</code> for missing</td>
+<td><code>True</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s.str.contains(&quot;a&quot;)</code> with missing values</td>
+<td><code>[True, None]</code> (<code>object</code>)</td>
+<td><code>[True, False]</code> (<code>bool</code>) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s[s.str.contains(&quot;a&quot;)]</code> with missing values</td>
+<td>raises <code>ValueError</code></td>
+<td>works; missing rows dropped <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s[~s.str.contains(&quot;a&quot;)]</code> with missing values</td>
+<td>raises <code>TypeError</code></td>
+<td>works; <strong>missing rows included</strong> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>df.to_dict(&quot;records&quot;)</code> / <code>s.to_dict()</code></td>
+<td><code>None</code></td>
+<td><code>nan</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>json.dumps(df.to_dict(&quot;records&quot;))</code></td>
+<td><code>{&quot;a&quot;: null}</code></td>
+<td><code>{&quot;a&quot;: NaN}</code> (invalid JSON) <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>df.where(df.notna(), None)</code> on a text column</td>
+<td><code>None</code></td>
+<td>still <code>nan</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s.to_numpy()</code></td>
+<td><code>['a', None]</code></td>
+<td><code>['a', nan]</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>read_sql(...)</code> text column with NULL</td>
+<td><code>None</code></td>
+<td><code>nan</code> <strong>[silent]</strong></td>
+</tr>
+<tr>
+<td><code>s.memory_usage(deep=True)</code></td>
+<td>large</td>
+<td>~4x smaller (PyArrow)</td>
+</tr>
+<tr>
+<td><code>pd.Series([&quot;a&quot;, &quot;b&quot;]).values</code></td>
+<td><code>numpy.ndarray</code></td>
+<td><code>ArrowStringArray</code> (use <code>.to_numpy()</code>)</td>
+</tr>
+<tr>
+<td><code>pd.Categorical</code> <code>astype(str)</code> with NaN</td>
+<td><code>'nan'</code> string</td>
+<td><code>nan</code></td>
+</tr>
+<tr>
+<td><code>s.str.decode(&quot;utf8&quot;)</code></td>
+<td><code>object</code></td>
+<td><code>str</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>.str.contains</code>/<code>startswith</code>/<code>endswith</code>/<code>match</code> on <code>str</code> return a plain <code>bool</code> Series with missing -&gt; <code>False</code>. Pass <code>na=</code> to choose, and note <code>~</code> then turns missing into <code>True</code>:</p>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">s</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="s2">"ab"</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="s2">"cd"</span><span class="p">])</span>                  <span class="c1"># 3.x results; on 2.x the first three lines raise</span>
+<span class="n">s</span><span class="p">[</span><span class="n">s</span><span class="o">.</span><span class="n">str</span><span class="o">.</span><span class="n">contains</span><span class="p">(</span><span class="s2">"a"</span><span class="p">)]</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>              <span class="c1"># ['ab']</span>
+<span class="n">s</span><span class="p">[</span><span class="o">~</span><span class="n">s</span><span class="o">.</span><span class="n">str</span><span class="o">.</span><span class="n">contains</span><span class="p">(</span><span class="s2">"a"</span><span class="p">)]</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>             <span class="c1"># [nan, 'cd']   &lt;- missing row kept</span>
+<span class="n">s</span><span class="p">[</span><span class="o">~</span><span class="n">s</span><span class="o">.</span><span class="n">str</span><span class="o">.</span><span class="n">contains</span><span class="p">(</span><span class="s2">"a"</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">s</span><span class="o">.</span><span class="n">notna</span><span class="p">()]</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span> <span class="c1"># ['cd']</span>
+<span class="n">s</span><span class="o">.</span><span class="n">str</span><span class="o">.</span><span class="n">contains</span><span class="p">(</span><span class="s2">"a"</span><span class="p">,</span> <span class="n">na</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>        <span class="c1"># [True, True, False]</span></code></pre></figure>
+<h2 id="changes-that-raise">Changes that raise</h2>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>2.3</th>
+<th>3.1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>s[1] = 2.5</code> / <code>df.loc[0, &quot;c&quot;] = 1</code> into a <code>str</code> column</td>
+<td>silently becomes <code>object</code></td>
+<td><code>TypeError: Invalid value '2.5' for dtype 'str'</code> <strong>[raises]</strong></td>
+</tr>
+<tr>
+<td><code>np.issubdtype(s.dtype, np.object_)</code> and other NumPy calls given <code>s.dtype</code></td>
+<td>works</td>
+<td><code>TypeError: Cannot interpret '&lt;StringDtype(na_value=nan)&gt;' as a data type</code></td>
+</tr>
+<tr>
+<td><code>pd.Series([&quot;\ud83d&quot;])</code> (lone surrogate)</td>
+<td><code>object</code></td>
+<td><code>UnicodeEncodeError</code> with PyArrow storage; pass <code>dtype=object</code></td>
+</tr>
+<tr>
+<td><code>s.prod()</code> on strings</td>
+<td>sometimes returns a string</td>
+<td><code>TypeError</code></td>
+</tr>
+<tr>
+<td><code>select_dtypes(include=&quot;str&quot;)</code></td>
+<td><code>TypeError</code> on 2.x</td>
+<td>works on 3.x</td>
+</tr>
+</tbody>
+</table>
+<h2 id="still-works-but-warns-warns">Still works, but warns <strong>[warns]</strong></h2>
+<ul>
+<li><code>select_dtypes(include=&quot;object&quot;)</code> still returns <code>str</code> columns too, with <code>Pandas4Warning</code> (&quot;For backward compatibility, 'str' dtypes are included ...&quot;). In 4.0 it will return only real <code>object</code> columns. Same for <code>exclude=&quot;object&quot;</code> (3.1).</li>
+<li><code>s.fillna(0)</code> on a <code>str</code> column returns an <code>object</code> column with <code>Pandas4Warning</code>; in 4.0 it will raise. Cast first: <code>s.astype(object).fillna(0)</code>.</li>
+<li><code>pd.options.future.infer_string = False</code> restores <code>object</code> inference in 3.x, with a <code>Pandas4Warning</code>; the option is removed in 4.0. Use only as a temporary escape hatch.</li>
+</ul>
+<h2 id="unchanged-don-t-fix-these">Unchanged (don't &quot;fix&quot; these)</h2>
+<ul>
+<li><code>s == &quot;a&quot;</code> with missing values gives <code>False</code>, <code>s != &quot;a&quot;</code> gives <code>True</code> (as before).</li>
+<li><code>s + &quot;x&quot;</code>, <code>.str.upper()</code>, <code>.str.len()</code> (float64 with NaN), <code>.str.split()</code>, <code>.str.cat()</code>, groupby on text keys, <code>sum()</code> (concatenation), <code>astype(int)</code> of digit strings.</li>
+<li><code>to_csv</code>, <code>to_json</code> and <code>to_sql</code> write missing text as empty field / <code>null</code> / SQL <code>NULL</code>, as before.</li>
+<li>Regex flavour: 3.0 with PyArrow storage briefly differed from Python's <code>re</code> (<code>\d</code>/<code>\w</code>/<code>\s</code> ASCII-only, <code>$</code> before newline, <code>\u</code> escapes). 3.1 restored <code>re</code> semantics for these. If you pin 3.0.x, test regexes with non-ASCII text.</li>
+</ul>
+<h2 id="getting-none-back-apis-json-databases">Getting <code>None</code> back (APIs, JSON, databases)</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"name"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"x"</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="s2">"score"</span><span class="p">:</span> <span class="p">[</span><span class="mf">1.5</span><span class="p">,</span> <span class="kc">None</span><span class="p">]})</span>
+
+<span class="c1"># 1. Let pandas write JSON: missing -&gt; null in every column</span>
+<span class="n">df</span><span class="o">.</span><span class="n">to_json</span><span class="p">(</span><span class="n">orient</span><span class="o">=</span><span class="s2">"records"</span><span class="p">)</span>                                   <span class="c1"># '[{"name":"x","score":1.5},{"name":null,"score":null}]'</span>
+
+<span class="c1"># 2. Python dicts with None (object copy first; str columns can't hold None)</span>
+<span class="n">records</span> <span class="o">=</span> <span class="n">df</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">object</span><span class="p">)</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">df</span><span class="o">.</span><span class="n">notna</span><span class="p">(),</span> <span class="kc">None</span><span class="p">)</span><span class="o">.</span><span class="n">to_dict</span><span class="p">(</span><span class="s2">"records"</span><span class="p">)</span>
+<span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">records</span><span class="p">)</span>                                            <span class="c1"># '[{"name": "x", "score": 1.5}, {"name": null, "score": null}]'</span>
+
+<span class="c1"># 3. Same, shorter (also gives object columns)</span>
+<span class="n">records</span> <span class="o">=</span> <span class="n">df</span><span class="o">.</span><span class="n">replace</span><span class="p">({</span><span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">:</span> <span class="kc">None</span><span class="p">})</span><span class="o">.</span><span class="n">to_dict</span><span class="p">(</span><span class="s2">"records"</span><span class="p">)</span></code></pre></figure>
+<h2 id="writing-code-that-works-on-2-x-and-3-x">Writing code that works on 2.x and 3.x</h2>
+<figure class="code"><figcaption>Python</figcaption><pre class="hl"><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pandas.api.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">is_string_dtype</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">"name"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"x"</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="s2">"n"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">]})</span>
+<span class="n">text_cols</span> <span class="o">=</span> <span class="p">[</span><span class="n">c</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">df</span><span class="o">.</span><span class="n">columns</span> <span class="k">if</span> <span class="n">is_string_dtype</span><span class="p">(</span><span class="n">df</span><span class="p">[</span><span class="n">c</span><span class="p">]</span><span class="o">.</span><span class="n">dtype</span><span class="p">)]</span>   <span class="c1"># ['name'] on 2.3 and 3.1</span>
+<span class="n">df</span><span class="o">.</span><span class="n">select_dtypes</span><span class="p">(</span><span class="n">include</span><span class="o">=</span><span class="p">[</span><span class="s2">"object"</span><span class="p">,</span> <span class="s2">"string"</span><span class="p">])</span><span class="o">.</span><span class="n">columns</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>       <span class="c1"># ['name'] on both</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="mf">1.5</span><span class="p">,</span> <span class="kc">None</span><span class="p">])</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">na_action</span><span class="o">=</span><span class="s2">"ignore"</span><span class="p">)</span><span class="o">.</span><span class="n">tolist</span><span class="p">()</span>          <span class="c1"># ['1.5', nan] on both</span>
+<span class="n">pd</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="s2">"a"</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"str"</span><span class="p">)</span><span class="o">.</span><span class="n">dtype</span>                              <span class="c1"># object on 2.x, str on 3.x</span></code></pre></figure>
+<p><code>dtype=&quot;str&quot;</code> in a constructor is safe on 2.x (it means <code>object</code> there), but <code>astype(&quot;str&quot;)</code> on 2.x stringifies missing values; use <code>map(str, na_action=&quot;ignore&quot;)</code> when both versions must agree.</p>
+</main>
+<footer>Generated from the Markdown sources in pandas/.</footer>
+</body>
+</html>
